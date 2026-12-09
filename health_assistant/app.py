@@ -1,8 +1,8 @@
 import os
 import requests
 
-HA_URL = os.environ["HA_URL"].rstrip("/")
-HA_TOKEN = os.environ["HA_TOKEN"]
+HA_URL = os.environ["http://supervisor/core/api"].rstrip("/")
+HA_TOKEN = os.environ["SUPERVISOR_TOKEN"]
 
 def ha_headers() -> dict[str, str]:
     return {
