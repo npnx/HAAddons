@@ -1,0 +1,18 @@
+name: "Health Assistant"
+version: "0.1.0"
+slug: "health_assistant"
+description: "Workout builder, session tracker, and AI health coach"
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+homeassistant_api: true
+panel_icon: "mdi:heart-pulse"
+options:
+  conversation_agent: "conversation.home_assistant"
+schema:
+  conversation_agent: str
