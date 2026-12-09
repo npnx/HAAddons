@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import json
 import os
 import sqlite3
@@ -17,19 +18,18 @@ HA_TOKEN = SUPERVISOR_TOKEN or os.environ.get("HA_TOKEN", "").strip()
 CONVERSATION_AGENT = (
     os.environ.get("CONVERSATION_AGENT") or "conversation.home_assistant"
 ).strip()
-HR_ENTITY = os.environ.get("HR_ENTITY")
+
+HR_ENTITY = os.environ.get("HR_ENTITY", "").strip()
 if not HR_ENTITY or HR_ENTITY == "null":
     HR_ENTITY = "sensor.pixel_watch_heart_rate"
 
-WORKOUT_TOGGLE_ENTITY = (
-    os.environ.get("WORKOUT_TOGGLE_ENTITY") or "input_boolean.workout_active"
-).strip()
+WORKOUT_TOGGLE_ENTITY = os.environ.get("WORKOUT_TOGGLE_ENTITY", "").strip()
+if not WORKOUT_TOGGLE_ENTITY or WORKOUT_TOGGLE_ENTITY == "null":
+    WORKOUT_TOGGLE_ENTITY = "input_boolean.workout_active"
 
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "health_assistant.db"
-
-app = FastAPI(title="Health Assistant")
 
 
 def init_db() -> None:
@@ -51,9 +51,13 @@ def init_db() -> None:
         conn.commit()
 
 
-@app.on_event("startup")
-def on_startup() -> None:
+@asynccontextmanager
+async def lifespan(_: FastAPI):
     init_db()
+    yield
+
+
+app = FastAPI(title="Health Assistant", lifespan=lifespan)
 
 
 def ha_headers() -> dict[str, str]:
@@ -443,4 +447,3 @@ def ui() -> str:
 </body>
 </html>
 """
-
