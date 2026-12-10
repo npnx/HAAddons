@@ -71,6 +71,24 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS workout_sets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workout_id INTEGER NOT NULL,
+                exercise_name TEXT NOT NULL,
+                set_number INTEGER NOT NULL,
+                set_type TEXT DEFAULT 'Working',
+                target_reps INTEGER,
+                target_weight REAL,
+                actual_reps INTEGER,
+                actual_weight REAL,
+                rest_sec INTEGER DEFAULT 90,
+                completed INTEGER DEFAULT 1,
+                logged_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS entity_settings (
                 metric_key TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
@@ -130,6 +148,77 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_food_logs_time ON food_logs (logged_at)"
         )
 
+        # Equipment & Plates inventory
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gym_equipment (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                category TEXT DEFAULT 'Equipment',
+                bar_weight REAL DEFAULT 0,
+                notes TEXT DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gym_plates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                weight REAL NOT NULL UNIQUE,
+                quantity INTEGER NOT NULL DEFAULT 0,
+                unit TEXT DEFAULT 'kg'
+            )
+            """
+        )
+
+        # Exercise Library
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS exercise_library (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                muscle_group TEXT DEFAULT 'Full Body',
+                equipment_required TEXT DEFAULT '[]',
+                uses_plates INTEGER NOT NULL DEFAULT 0,
+                bar_weight REAL NOT NULL DEFAULT 0,
+                default_rest_sec INTEGER NOT NULL DEFAULT 90,
+                notes TEXT DEFAULT ''
+            )
+            """
+        )
+
+        # Workout Templates & Planned Exercises
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS workout_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                split_tag TEXT DEFAULT 'General',
+                notes TEXT DEFAULT '',
+                created_by TEXT DEFAULT 'user',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS workout_template_exercises (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                template_id INTEGER NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                superset_group TEXT DEFAULT '',
+                exercise_id INTEGER,
+                exercise_name TEXT NOT NULL,
+                sets_count INTEGER NOT NULL DEFAULT 3,
+                target_reps INTEGER NOT NULL DEFAULT 10,
+                target_weight REAL NOT NULL DEFAULT 0,
+                set_type TEXT DEFAULT 'Working',
+                rest_sec INTEGER NOT NULL DEFAULT 90,
+                notes TEXT DEFAULT ''
+            )
+            """
+        )
+
         defaults = [
             ("live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
             ("resting_hr", "Resting Heart Rate", DEFAULT_ENTITIES["resting_hr"], "bpm", 0),
@@ -146,6 +235,59 @@ def init_db() -> None:
                 """,
                 (metric_key, label, (entity_id or "").strip(), unit_hint, is_custom),
             )
+
+        # Seed starter equipment, plates, and exercises if empty
+        eq_count = conn.execute("SELECT COUNT(*) AS c FROM gym_equipment").fetchone()["c"]
+        if eq_count == 0:
+            starter_eq = [
+                ("Olympic Barbell", "Barbell", 20.0, "Standard 20kg barbell"),
+                ("Adjustable Bench", "Bench", 0.0, "Flat / Incline"),
+                ("Power Rack", "Rack", 0.0, "Squat & bench safety rack"),
+                ("Dumbbells", "Free Weights", 0.0, "Adjustable or fixed pairs"),
+                ("Pull-Up Bar", "Bodyweight", 0.0, ""),
+                ("Rowing Machine", "Cardio", 0.0, ""),
+            ]
+            conn.executemany(
+                "INSERT INTO gym_equipment (name, category, bar_weight, notes) VALUES (?, ?, ?, ?)",
+                starter_eq,
+            )
+
+        pl_count = conn.execute("SELECT COUNT(*) AS c FROM gym_plates").fetchone()["c"]
+        if pl_count == 0:
+            starter_plates = [
+                (20.0, 2, "kg"),
+                (15.0, 2, "kg"),
+                (10.0, 2, "kg"),
+                (5.0, 4, "kg"),
+                (2.5, 4, "kg"),
+                (1.25, 4, "kg"),
+            ]
+            conn.executemany(
+                "INSERT INTO gym_plates (weight, quantity, unit) VALUES (?, ?, ?)",
+                starter_plates,
+            )
+
+        ex_count = conn.execute("SELECT COUNT(*) AS c FROM exercise_library").fetchone()["c"]
+        if ex_count == 0:
+            starter_ex = [
+                ("Barbell Bench Press", "Chest", json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, ""),
+                ("Barbell Back Squat", "Legs", json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, ""),
+                ("Barbell Deadlift", "Back / Posterior", json.dumps(["Olympic Barbell"]), 1, 20.0, 150, ""),
+                ("Barbell Bent-Over Row", "Back", json.dumps(["Olympic Barbell"]), 1, 20.0, 90, ""),
+                ("Overhead Barbell Press", "Shoulders", json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, ""),
+                ("Dumbbell Incline Press", "Chest", json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, ""),
+                ("Pull-Ups", "Back", json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, ""),
+                ("Rowing Ergometer Intervals", "Cardio", json.dumps(["Rowing Machine"]), 0, 0.0, 60, ""),
+            ]
+            conn.executemany(
+                """
+                INSERT INTO exercise_library
+                    (name, muscle_group, equipment_required, uses_plates, bar_weight, default_rest_sec, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                starter_ex,
+            )
+
         conn.commit()
 
 
@@ -243,6 +385,85 @@ def record_metric_point(
         conn.commit()
 
 
+def calculate_plate_loadout(
+    target_weight: float,
+    bar_weight: float,
+    plates_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Calculates symmetric per-side plates from available inventory."""
+    unit = plates_rows[0]["unit"] if plates_rows else "kg"
+    if target_weight <= 0:
+        return {
+            "achievable": True,
+            "target_weight": target_weight,
+            "bar_weight": bar_weight,
+            "achieved_weight": 0.0,
+            "per_side": [],
+            "remaining_diff": 0.0,
+            "unit": unit,
+            "note": "Bodyweight / no load",
+        }
+    if target_weight < bar_weight:
+        return {
+            "achievable": False,
+            "target_weight": target_weight,
+            "bar_weight": bar_weight,
+            "achieved_weight": bar_weight,
+            "per_side": [],
+            "remaining_diff": round(bar_weight - target_weight, 2),
+            "unit": unit,
+            "note": f"Target ({target_weight}{unit}) is lighter than bar ({bar_weight}{unit})",
+        }
+
+    needed_total = round(target_weight - bar_weight, 4)
+    needed_per_side = round(needed_total / 2.0, 4)
+
+    sorted_plates = sorted(plates_rows, key=lambda p: float(p["weight"]), reverse=True)
+    per_side: list[dict[str, Any]] = []
+    remaining = needed_per_side
+
+    for p in sorted_plates:
+        w = float(p["weight"])
+        qty = int(p["quantity"])
+        pairs_available = qty // 2
+        if w <= 0 or pairs_available <= 0:
+            continue
+        take = min(int((remaining + 1e-6) // w), pairs_available)
+        if take > 0:
+            per_side.append({"weight": w, "count": take})
+            remaining = round(remaining - take * w, 4)
+
+    achieved_side = sum(item["weight"] * item["count"] for item in per_side)
+    achieved_total = round(bar_weight + achieved_side * 2.0, 2)
+    achievable = abs(achieved_total - target_weight) < 0.01
+
+    return {
+        "achievable": achievable,
+        "target_weight": target_weight,
+        "bar_weight": bar_weight,
+        "achieved_weight": achieved_total,
+        "per_side": per_side,
+        "remaining_diff": round(target_weight - achieved_total, 2),
+        "unit": unit,
+        "note": "Exact match" if achievable else f"Short by {round(target_weight - achieved_total, 2)}{unit} with current plates",
+    }
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    cleaned = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    if fence:
+        cleaned = fence.group(1)
+    else:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+# ---------------- Pydantic Models ----------------
+
 class EntityConfigUpdate(BaseModel):
     entities: dict[str, str] = Field(default_factory=dict)
 
@@ -260,6 +481,62 @@ class ManualMetricPoint(BaseModel):
     unit: str = Field(default="", max_length=20)
 
 
+class EquipmentCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    category: str = Field(default="Equipment", max_length=40)
+    bar_weight: float = Field(default=0.0, ge=0)
+    notes: str = Field(default="", max_length=200)
+
+
+class PlateUpsert(BaseModel):
+    weight: float = Field(..., gt=0)
+    quantity: int = Field(..., ge=0, le=100)
+    unit: str = Field(default="kg", max_length=10)
+
+
+class ExerciseCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    muscle_group: str = Field(default="Full Body", max_length=50)
+    equipment_required: list[str] = Field(default_factory=list)
+    uses_plates: bool = False
+    bar_weight: float = Field(default=0.0, ge=0)
+    default_rest_sec: int = Field(default=90, ge=0, le=900)
+    notes: str = Field(default="", max_length=300)
+
+
+class TemplateExerciseItem(BaseModel):
+    sort_order: int = 0
+    superset_group: str = ""
+    exercise_id: int | None = None
+    exercise_name: str = Field(..., min_length=1, max_length=100)
+    sets_count: int = Field(default=3, ge=1, le=30)
+    target_reps: int = Field(default=10, ge=1, le=200)
+    target_weight: float = Field(default=0.0, ge=0)
+    set_type: str = Field(default="Working", max_length=30)
+    rest_sec: int = Field(default=90, ge=0, le=900)
+    notes: str = Field(default="", max_length=300)
+
+
+class WorkoutTemplateCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    split_tag: str = Field(default="General", max_length=50)
+    notes: str = Field(default="", max_length=1000)
+    created_by: str = Field(default="user", max_length=30)
+    exercises: list[TemplateExerciseItem] = Field(default_factory=list)
+
+
+class WorkoutSetItem(BaseModel):
+    exercise_name: str = Field(..., min_length=1, max_length=100)
+    set_number: int = Field(..., ge=1)
+    set_type: str = Field(default="Working", max_length=30)
+    target_reps: int | None = None
+    target_weight: float | None = None
+    actual_reps: int | None = None
+    actual_weight: float | None = None
+    rest_sec: int = Field(default=90, ge=0)
+    completed: bool = True
+
+
 class WorkoutCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
     notes: str = Field(default="", max_length=2000)
@@ -267,6 +544,7 @@ class WorkoutCreate(BaseModel):
     hr_peak: int | None = None
     hr_avg: int | None = None
     extra_entities: list[str] = Field(default_factory=list)
+    sets: list[WorkoutSetItem] = Field(default_factory=list)
 
 
 class FoodLogCreate(BaseModel):
@@ -290,6 +568,14 @@ class CoachRequest(BaseModel):
     conversation_id: str | None = None
     include_recent_workouts: int = Field(default=5, ge=0, le=20)
 
+
+class CoachGeneratePlanRequest(BaseModel):
+    goal: str = Field(..., min_length=1, max_length=1000)
+    split_tag: str = Field(default="AI Generated", max_length=50)
+    save_to_db: bool = True
+
+
+# ---------------- Core & Settings Endpoints ----------------
 
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
@@ -502,6 +788,274 @@ def add_manual_metric(point: ManualMetricPoint) -> dict[str, Any]:
     return {"status": "recorded", "metric_key": point.metric_key, "value": point.value}
 
 
+# ---------------- Equipment, Plates & Exercise Library ----------------
+
+@app.get("/api/equipment")
+def list_equipment() -> dict[str, Any]:
+    with get_conn() as conn:
+        eq = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM gym_equipment ORDER BY category ASC, name ASC"
+            ).fetchall()
+        ]
+        plates = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM gym_plates ORDER BY weight DESC"
+            ).fetchall()
+        ]
+    return {"equipment": eq, "plates": plates}
+
+
+@app.post("/api/equipment")
+def add_equipment(payload: EquipmentCreate) -> dict[str, Any]:
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO gym_equipment (name, category, bar_weight, notes) VALUES (?, ?, ?, ?)",
+                (
+                    payload.name.strip(),
+                    payload.category.strip() or "Equipment",
+                    float(payload.bar_weight),
+                    payload.notes.strip(),
+                ),
+            )
+            conn.commit()
+            return {"id": cur.lastrowid, "name": payload.name.strip()}
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Equipment item already exists.") from exc
+
+
+@app.delete("/api/equipment/{eq_id}")
+def delete_equipment(eq_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM gym_equipment WHERE id = ?", (eq_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Equipment not found.")
+    return {"deleted": eq_id}
+
+
+@app.post("/api/plates")
+def upsert_plate(payload: PlateUpsert) -> dict[str, Any]:
+    w = round(float(payload.weight), 3)
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM gym_plates WHERE weight = ?", (w,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE gym_plates SET quantity = ?, unit = ? WHERE id = ?",
+                (int(payload.quantity), payload.unit.strip() or "kg", existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO gym_plates (weight, quantity, unit) VALUES (?, ?, ?)",
+                (w, int(payload.quantity), payload.unit.strip() or "kg"),
+            )
+        conn.commit()
+    return {"weight": w, "quantity": payload.quantity}
+
+
+@app.delete("/api/plates/{plate_id}")
+def delete_plate(plate_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM gym_plates WHERE id = ?", (plate_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Plate not found.")
+    return {"deleted": plate_id}
+
+
+@app.get("/api/plates/calculate")
+def api_calculate_plates(target_weight: float, bar_weight: float = 20.0) -> dict[str, Any]:
+    with get_conn() as conn:
+        plates = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM gym_plates ORDER BY weight DESC").fetchall()
+        ]
+    return calculate_plate_loadout(target_weight, bar_weight, plates)
+
+
+@app.get("/api/exercises")
+def list_exercises() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM exercise_library ORDER BY muscle_group ASC, name ASC"
+        ).fetchall()
+        last_sets = {
+            r["exercise_name"]: dict(r)
+            for r in conn.execute(
+                """
+                SELECT exercise_name, actual_weight, actual_reps, logged_at
+                FROM workout_sets
+                WHERE id IN (
+                    SELECT MAX(id) FROM workout_sets WHERE completed = 1 GROUP BY exercise_name
+                )
+                """
+            ).fetchall()
+        }
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["equipment_required"] = json.loads(item.get("equipment_required") or "[]")
+        except json.JSONDecodeError:
+            item["equipment_required"] = []
+        item["last_logged"] = last_sets.get(item["name"])
+        out.append(item)
+    return out
+
+
+@app.post("/api/exercises")
+def create_exercise(payload: ExerciseCreate) -> dict[str, Any]:
+    eq_list = [e.strip() for e in payload.equipment_required if e.strip()]
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO exercise_library
+                    (name, muscle_group, equipment_required, uses_plates, bar_weight, default_rest_sec, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name.strip(),
+                    payload.muscle_group.strip() or "Full Body",
+                    json.dumps(eq_list),
+                    1 if payload.uses_plates else 0,
+                    float(payload.bar_weight) if payload.uses_plates else 0.0,
+                    int(payload.default_rest_sec),
+                    payload.notes.strip(),
+                ),
+            )
+            conn.commit()
+            return {"id": cur.lastrowid, "name": payload.name.strip()}
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Exercise already exists in library.") from exc
+
+
+@app.delete("/api/exercises/{ex_id}")
+def delete_exercise(ex_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM exercise_library WHERE id = ?", (ex_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Exercise not found.")
+    return {"deleted": ex_id}
+
+
+# ---------------- Workout Templates (Builder) ----------------
+
+def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[str, Any]:
+    tpl = dict(tpl_row)
+    ex_rows = conn.execute(
+        """
+        SELECT wte.*, el.uses_plates, el.bar_weight, el.equipment_required
+        FROM workout_template_exercises wte
+        LEFT JOIN exercise_library el
+            ON (wte.exercise_id = el.id OR LOWER(wte.exercise_name) = LOWER(el.name))
+        WHERE wte.template_id = ?
+        ORDER BY wte.sort_order ASC, wte.id ASC
+        """,
+        (tpl["id"],),
+    ).fetchall()
+    plates = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM gym_plates ORDER BY weight DESC").fetchall()
+    ]
+    exercises: list[dict[str, Any]] = []
+    for er in ex_rows:
+        item = dict(er)
+        try:
+            item["equipment_required"] = json.loads(item.get("equipment_required") or "[]")
+        except json.JSONDecodeError:
+            item["equipment_required"] = []
+        if item.get("uses_plates"):
+            item["plate_loadout"] = calculate_plate_loadout(
+                float(item.get("target_weight") or 0),
+                float(item.get("bar_weight") or 20.0),
+                plates,
+            )
+        else:
+            item["plate_loadout"] = None
+        exercises.append(item)
+    tpl["exercises"] = exercises
+    return tpl
+
+
+@app.get("/api/templates")
+def list_templates() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        tpl_rows = conn.execute(
+            "SELECT * FROM workout_templates ORDER BY id DESC"
+        ).fetchall()
+        return [serialize_template(conn, r) for r in tpl_rows]
+
+
+@app.post("/api/templates")
+def create_template(payload: WorkoutTemplateCreate) -> dict[str, Any]:
+    if not payload.exercises:
+        raise HTTPException(status_code=400, detail="Add at least one exercise to the workout plan.")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO workout_templates (name, split_tag, notes, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.split_tag.strip() or "General",
+                payload.notes.strip(),
+                payload.created_by.strip() or "user",
+                now_iso,
+            ),
+        )
+        tpl_id = cur.lastrowid
+        for idx, ex in enumerate(payload.exercises):
+            conn.execute(
+                """
+                INSERT INTO workout_template_exercises (
+                    template_id, sort_order, superset_group, exercise_id, exercise_name,
+                    sets_count, target_reps, target_weight, set_type, rest_sec, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tpl_id,
+                    idx,
+                    ex.superset_group.strip(),
+                    ex.exercise_id,
+                    ex.exercise_name.strip(),
+                    int(ex.sets_count),
+                    int(ex.target_reps),
+                    float(ex.target_weight),
+                    ex.set_type.strip() or "Working",
+                    int(ex.rest_sec),
+                    ex.notes.strip(),
+                ),
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM workout_templates WHERE id = ?", (tpl_id,)
+        ).fetchone()
+        return serialize_template(conn, row)
+
+
+@app.delete("/api/templates/{tpl_id}")
+def delete_template(tpl_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM workout_template_exercises WHERE template_id = ?", (tpl_id,))
+        cur = conn.execute("DELETE FROM workout_templates WHERE id = ?", (tpl_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Template not found.")
+    return {"deleted": tpl_id}
+
+
+# ---------------- Food Log ----------------
+
 @app.get("/api/food")
 def list_food() -> dict[str, Any]:
     today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -576,20 +1130,27 @@ def delete_food(entry_id: int) -> dict[str, Any]:
     return {"deleted": entry_id}
 
 
+# ---------------- Logged Workouts & Sets ----------------
+
 @app.get("/api/workouts")
 def list_workouts() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM workouts ORDER BY id DESC LIMIT 50"
         ).fetchall()
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        item = dict(r)
-        try:
-            item["extra_telemetry"] = json.loads(item.get("extra_telemetry") or "{}")
-        except json.JSONDecodeError:
-            item["extra_telemetry"] = {}
-        items.append(item)
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["extra_telemetry"] = json.loads(item.get("extra_telemetry") or "{}")
+            except json.JSONDecodeError:
+                item["extra_telemetry"] = {}
+            sets_rows = conn.execute(
+                "SELECT * FROM workout_sets WHERE workout_id = ? ORDER BY id ASC",
+                (item["id"],),
+            ).fetchall()
+            item["sets"] = [dict(s) for s in sets_rows]
+            items.append(item)
     return items
 
 
@@ -640,45 +1201,67 @@ def create_workout(payload: WorkoutCreate) -> dict[str, Any]:
                 now_iso,
             ),
         )
-        conn.commit()
         workout_id = cur.lastrowid
+
+        for s in payload.sets:
+            conn.execute(
+                """
+                INSERT INTO workout_sets (
+                    workout_id, exercise_name, set_number, set_type,
+                    target_reps, target_weight, actual_reps, actual_weight,
+                    rest_sec, completed, logged_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    workout_id,
+                    s.exercise_name.strip(),
+                    int(s.set_number),
+                    s.set_type.strip() or "Working",
+                    s.target_reps,
+                    s.target_weight,
+                    s.actual_reps,
+                    s.actual_weight,
+                    int(s.rest_sec),
+                    1 if s.completed else 0,
+                    now_iso,
+                ),
+            )
+        conn.commit()
 
     return {
         "id": workout_id,
         "title": payload.title.strip(),
         "hr_start": hr_start,
+        "sets_logged": len(payload.sets),
         "created_at": now_iso,
     }
 
 
-@app.post("/api/coach")
-def ask_coach(req: CoachRequest) -> dict[str, Any]:
-    if not HA_TOKEN:
-        raise HTTPException(
-            status_code=500,
-            detail="Missing SUPERVISOR_TOKEN or HA_TOKEN for Conversation API.",
-        )
+# ---------------- AI Health Coach & AI Plan Builder ----------------
 
+def build_coach_context(include_recent_workouts: int = 5) -> dict[str, Any]:
     recent_workouts: list[dict[str, Any]] = []
-    if req.include_recent_workouts > 0:
-        with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT title, notes, hr_start, hr_peak, hr_avg, extra_telemetry, created_at "
-                "FROM workouts ORDER BY id DESC LIMIT ?",
-                (req.include_recent_workouts,),
-            ).fetchall()
-            recent_workouts = [dict(r) for r in rows]
-
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with get_conn() as conn:
-        recent_food = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT food_name, meal_type, calories, protein_g, carbs_g, fat_g, "
-                "fiber_g, sodium_mg, potassium_mg, vitamin_c_mg, vitamin_d_mcg, iron_mg, logged_at "
-                "FROM food_logs ORDER BY id DESC LIMIT 10"
+        if include_recent_workouts > 0:
+            rows = conn.execute(
+                "SELECT id, title, notes, hr_start, hr_peak, hr_avg, created_at "
+                "FROM workouts ORDER BY id DESC LIMIT ?",
+                (include_recent_workouts,),
             ).fetchall()
-        ]
+            for r in rows:
+                w = dict(r)
+                w["sets"] = [
+                    dict(s)
+                    for s in conn.execute(
+                        "SELECT exercise_name, set_number, set_type, actual_reps, actual_weight "
+                        "FROM workout_sets WHERE workout_id = ? AND completed = 1",
+                        (w["id"],),
+                    ).fetchall()
+                ]
+                recent_workouts.append(w)
+
+        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         food_today = dict(
             conn.execute(
                 """
@@ -687,17 +1270,26 @@ def ask_coach(req: CoachRequest) -> dict[str, Any]:
                     COALESCE(SUM(protein_g), 0) AS protein_g,
                     COALESCE(SUM(carbs_g), 0) AS carbs_g,
                     COALESCE(SUM(fat_g), 0) AS fat_g,
-                    COALESCE(SUM(fiber_g), 0) AS fiber_g,
-                    COALESCE(SUM(sodium_mg), 0) AS sodium_mg,
-                    COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
-                    COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
-                    COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
-                    COALESCE(SUM(iron_mg), 0) AS iron_mg
+                    COALESCE(SUM(fiber_g), 0) AS fiber_g
                 FROM food_logs WHERE logged_at LIKE ?
                 """,
                 (f"{today_prefix}%",),
             ).fetchone()
         )
+        equipment = [
+            dict(r)
+            for r in conn.execute("SELECT name, category, bar_weight FROM gym_equipment").fetchall()
+        ]
+        plates = [
+            dict(r)
+            for r in conn.execute("SELECT weight, quantity, unit FROM gym_plates ORDER BY weight DESC").fetchall()
+        ]
+        exercises = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, name, muscle_group, uses_plates, bar_weight, default_rest_sec FROM exercise_library"
+            ).fetchall()
+        ]
 
     latest_metrics: dict[str, Any] = {}
     for cfg in get_configured_entities():
@@ -709,64 +1301,168 @@ def ask_coach(req: CoachRequest) -> dict[str, Any]:
             st = get_ha_state(ent)
             latest_metrics[key] = {
                 "label": cfg["label"],
-                "entity_id": ent,
                 "state": st.get("state"),
                 "unit": st.get("attributes", {}).get("unit_of_measurement") or cfg["unit_hint"],
             }
         except HTTPException:
-            latest_metrics[key] = {
-                "label": cfg["label"],
-                "entity_id": ent,
-                "state": "unavailable",
-            }
+            latest_metrics[key] = {"label": cfg["label"], "state": "unavailable"}
 
-    context_payload = {
+    return {
         "latest_metrics": latest_metrics,
         "recent_workouts": recent_workouts,
         "nutrition_today": food_today,
-        "recent_food": recent_food,
+        "available_equipment": equipment,
+        "available_plates": plates,
+        "exercise_library": exercises,
     }
 
+
+def call_ha_conversation(text: str, conversation_id: str | None = None) -> dict[str, Any]:
+    if not HA_TOKEN:
+        raise HTTPException(
+            status_code=500,
+            detail="Missing SUPERVISOR_TOKEN or HA_TOKEN for Conversation API.",
+        )
     ha_body: dict[str, Any] = {
-        "text": (
-            "You are a concise, practical strength, nutrition, and health coach. "
-            f"Current health metrics, workouts, and food log: {json.dumps(context_payload)}\n\n"
-            f"User question/request: {req.prompt}"
-        ),
+        "text": text,
         "agent_id": CONVERSATION_AGENT,
     }
-    if req.conversation_id:
-        ha_body["conversation_id"] = req.conversation_id
+    if conversation_id:
+        ha_body["conversation_id"] = conversation_id
 
     try:
         resp = requests.post(
             f"{HA_URL}/conversation/process",
             headers=ha_headers(),
             json=ha_body,
-            timeout=45,
+            timeout=60,
         )
         resp.raise_for_status()
-        data = resp.json()
+        return resp.json()
     except requests.RequestException as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Failed to reach Home Assistant conversation agent: {exc}",
         ) from exc
 
+
+@app.post("/api/coach")
+def ask_coach(req: CoachRequest) -> dict[str, Any]:
+    context_payload = build_coach_context(req.include_recent_workouts)
+    prompt_text = (
+        "You are a concise, practical strength, nutrition, and health coach. "
+        f"Context (metrics, workouts, food, equipment/plates, exercise library): {json.dumps(context_payload)}\n\n"
+        f"User question/request: {req.prompt}"
+    )
+    data = call_ha_conversation(prompt_text, req.conversation_id)
     speech = (
         data.get("response", {})
         .get("speech", {})
         .get("plain", {})
         .get("speech")
     )
-    conv_id = data.get("conversation_id")
-
     return {
         "reply": speech or json.dumps(data),
-        "conversation_id": conv_id,
+        "conversation_id": data.get("conversation_id"),
         "agent_id": CONVERSATION_AGENT,
     }
 
+
+@app.post("/api/coach/generate-plan")
+def coach_generate_plan(req: CoachGeneratePlanRequest) -> dict[str, Any]:
+    context_payload = build_coach_context(include_recent_workouts=5)
+    schema_hint = {
+        "name": "Upper Body Strength A",
+        "split_tag": req.split_tag,
+        "notes": "Focus on controlled eccentric and progressive overload",
+        "exercises": [
+            {
+                "exercise_name": "Barbell Bench Press",
+                "superset_group": "",
+                "sets_count": 4,
+                "target_reps": 8,
+                "target_weight": 60,
+                "set_type": "Working",
+                "rest_sec": 120,
+                "notes": "",
+            }
+        ],
+    }
+    prompt_text = (
+        "You are an expert strength & conditioning coach. Build a tailored workout plan using ONLY "
+        "the user's available equipment, plates (respecting achievable bar+plate weights), and preferring "
+        "exercises from their exercise_library when appropriate. "
+        "Return ONLY valid JSON with no markdown or extra commentary matching this exact structure: "
+        f"{json.dumps(schema_hint)}\n\n"
+        f"User context: {json.dumps(context_payload)}\n\n"
+        f"Workout goal / request: {req.goal}"
+    )
+    data = call_ha_conversation(prompt_text)
+    speech = (
+        data.get("response", {})
+        .get("speech", {})
+        .get("plain", {})
+        .get("speech")
+        or ""
+    )
+    try:
+        plan_json = extract_json_object(speech)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI coach returned non-JSON plan output. Raw reply: {speech[:400]}",
+        ) from exc
+
+    raw_exercises = plan_json.get("exercises") or []
+    if not isinstance(raw_exercises, list) or not raw_exercises:
+        raise HTTPException(
+            status_code=502,
+            detail="AI coach plan did not include any exercises.",
+        )
+
+    with get_conn() as conn:
+        lib_map = {
+            r["name"].lower(): dict(r)
+            for r in conn.execute("SELECT * FROM exercise_library").fetchall()
+        }
+
+    items: list[TemplateExerciseItem] = []
+    for idx, ex in enumerate(raw_exercises):
+        ex_name = str(ex.get("exercise_name") or "").strip()
+        if not ex_name:
+            continue
+        matched = lib_map.get(ex_name.lower())
+        items.append(
+            TemplateExerciseItem(
+                sort_order=idx,
+                superset_group=str(ex.get("superset_group") or "").strip(),
+                exercise_id=matched["id"] if matched else None,
+                exercise_name=matched["name"] if matched else ex_name,
+                sets_count=max(1, min(20, int(ex.get("sets_count") or 3))),
+                target_reps=max(1, min(100, int(ex.get("target_reps") or 10))),
+                target_weight=max(0.0, float(ex.get("target_weight") or 0.0)),
+                set_type=str(ex.get("set_type") or "Working").strip(),
+                rest_sec=max(0, min(600, int(ex.get("rest_sec") or 90))),
+                notes=str(ex.get("notes") or "").strip(),
+            )
+        )
+
+    tpl_payload = WorkoutTemplateCreate(
+        name=str(plan_json.get("name") or "AI Coach Workout Plan").strip(),
+        split_tag=str(plan_json.get("split_tag") or req.split_tag).strip(),
+        notes=str(plan_json.get("notes") or "").strip(),
+        created_by="ai_coach",
+        exercises=items,
+    )
+
+    if req.save_to_db:
+        saved = create_template(tpl_payload)
+        return {"saved": True, "template": saved}
+
+    return {"saved": False, "draft": tpl_payload.model_dump()}
+
+
+# ---------------- Web UI ----------------
 
 @app.get("/", response_class=HTMLResponse)
 def ui() -> str:
@@ -787,6 +1483,8 @@ def ui() -> str:
       --accent: #f97316;
       --accent-hover: #ea580c;
       --accent-soft: rgba(249, 115, 22, 0.14);
+      --ok: #22c55e;
+      --warn: #eab308;
     }
     body {
       font-family: system-ui, -apple-system, sans-serif;
@@ -795,7 +1493,7 @@ def ui() -> str:
       background: var(--bg);
       color: var(--text);
     }
-    .container { max-width: 1200px; margin: 0 auto; }
+    .container { max-width: 1240px; margin: 0 auto; }
     .topbar {
       display: flex;
       flex-wrap: wrap;
@@ -807,11 +1505,12 @@ def ui() -> str:
     h1 { margin: 0; font-size: 1.45rem; color: var(--text); }
     h1 span { color: var(--accent); }
     h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
-    .tabs { display: flex; gap: 8px; }
+    h3 { margin: 0 0 8px; font-size: 0.96rem; color: var(--text); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
     .tab-btn {
       width: auto;
       margin-top: 0;
-      padding: 8px 16px;
+      padding: 8px 14px;
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
@@ -828,7 +1527,7 @@ def ui() -> str:
     .view.active { display: block; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
       gap: 16px;
       margin-bottom: 16px;
     }
@@ -840,7 +1539,7 @@ def ui() -> str:
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
       gap: 10px;
       margin-top: 10px;
     }
@@ -885,6 +1584,12 @@ def ui() -> str:
     button.secondary:hover {
       background: rgba(249, 115, 22, 0.24);
     }
+    button.small {
+      width: auto;
+      padding: 5px 10px;
+      margin-top: 0;
+      font-size: 0.82rem;
+    }
     button.danger {
       background: rgba(239, 68, 68, 0.15);
       color: #fca5a5;
@@ -895,8 +1600,20 @@ def ui() -> str:
       font-size: 0.8rem;
     }
     .muted { color: var(--muted); font-size: 0.84rem; }
-    .log-item { border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 0.9rem; }
-    .food-item {
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: #fdba74;
+      border: 1px solid rgba(249, 115, 22, 0.35);
+    }
+    .badge.ok { background: rgba(34, 197, 94, 0.14); color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
+    .badge.warn { background: rgba(234, 179, 8, 0.14); color: #fde047; border-color: rgba(234, 179, 8, 0.35); }
+    .log-item { border-bottom: 1px solid var(--border); padding: 10px 0; font-size: 0.9rem; }
+    .food-item, .list-row {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
@@ -925,14 +1642,35 @@ def ui() -> str:
     }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-    .custom-row {
+    .row-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .set-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.88rem; }
+    .set-table th, .set-table td { border-bottom: 1px solid var(--border); padding: 6px; text-align: left; }
+    .set-table input { margin-top: 0; padding: 5px 7px; }
+    .timer-banner {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 8px 0;
-      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
     }
+    .timer-clock { font-size: 1.5rem; font-weight: 700; color: var(--accent); }
+    .eq-checks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .eq-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.82rem;
+    }
+    .eq-chip input { width: auto; margin: 0; }
   </style>
 </head>
 <body>
@@ -941,10 +1679,13 @@ def ui() -> str:
       <h1>Health <span>Assistant</span></h1>
       <div class="tabs">
         <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
+        <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Workout Builder</button>
+        <button type="button" class="tab-btn" id="tab-live" onclick="switchTab('live')">Live Tracker</button>
         <button type="button" class="tab-btn" id="tab-settings" onclick="switchTab('settings')">Settings</button>
       </div>
     </div>
 
+    <!-- ==================== DASHBOARD TAB ==================== -->
     <div id="view-dashboard" class="view active">
       <div class="card" style="margin-bottom: 16px;">
         <h2>Live Metrics &amp; Stats</h2>
@@ -1068,43 +1809,269 @@ def ui() -> str:
 
       <div class="grid">
         <div class="card">
-          <h2>Log Workout Session</h2>
-          <form id="workout-form">
-            <label>Workout Title</label>
-            <input id="w-title" placeholder="e.g. Garage Upper Body A" required />
-            <label>Notes / Sets &amp; Reps</label>
-            <textarea id="w-notes" rows="3" placeholder="Bench 3x8 @ 70kg, Rows 3x10, 90s rest"></textarea>
-            <div class="row-2">
-              <div>
-                <label>Peak BPM (optional)</label>
-                <input id="w-peak" type="number" placeholder="148" />
-              </div>
-              <div>
-                <label>Avg BPM (optional)</label>
-                <input id="w-avg" type="number" placeholder="122" />
-              </div>
-            </div>
-            <label>Extra HA Entities (comma-separated, optional)</label>
-            <input id="w-extra" placeholder="sensor.treadmill_distance, sensor.google_health_sleep" />
-            <button type="submit">Save Workout</button>
-          </form>
-        </div>
-
-        <div class="card">
           <h2>AI Health Coach</h2>
           <label>Ask Your Coach</label>
-          <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics, macros/micros, and workouts."></textarea>
+          <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics, macros/micros, equipment, and workouts."></textarea>
           <button type="button" onclick="askCoach()">Ask Coach</button>
           <div class="coach-box" id="coach-reply">Coach response will appear here...</div>
         </div>
-      </div>
 
-      <div class="card">
-        <h2>Recent Sessions</h2>
-        <div id="workout-list" class="muted">Loading...</div>
+        <div class="card">
+          <h2>Recent Completed Sessions</h2>
+          <div id="workout-list" class="muted">Loading...</div>
+        </div>
       </div>
     </div>
 
+    <!-- ==================== WORKOUT BUILDER TAB ==================== -->
+    <div id="view-builder" class="view">
+      <div class="grid">
+        <div class="card">
+          <h2>AI Coach Workout Generator</h2>
+          <div class="muted">Uses your available gym equipment, plates, exercise library, and recent training history to generate and save a plan.</div>
+          <label>Workout Goal / Focus</label>
+          <textarea id="ai-plan-goal" rows="3" placeholder="e.g. 45-minute upper body hypertrophy session using my barbell and dumbbells, progressing bench press from last week."></textarea>
+          <label>Split Tag</label>
+          <input id="ai-plan-tag" placeholder="e.g. Upper Body, Push, Pull, Full Body" value="AI Plan" />
+          <button type="button" onclick="generateAiPlan()">Generate &amp; Save Workout Plan</button>
+          <div class="muted" id="ai-plan-msg" style="margin-top: 8px;"></div>
+        </div>
+
+        <div class="card">
+          <h2>Manual Workout Plan Builder</h2>
+          <div class="row-2">
+            <div>
+              <label>Plan Name</label>
+              <input id="tpl-name" placeholder="e.g. Garage Push Day A" />
+            </div>
+            <div>
+              <label>Split Tag</label>
+              <input id="tpl-tag" placeholder="Push / Pull / Legs" value="Strength" />
+            </div>
+          </div>
+          <label>Plan Notes (optional)</label>
+          <input id="tpl-notes" placeholder="Warm-up notes or focus cues" />
+
+          <div style="border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px;">
+            <h3>Add Exercise to Plan</h3>
+            <label>Choose from Exercise Library</label>
+            <select id="builder-ex-select" onchange="onBuilderExerciseSelect()"></select>
+            <div class="row-4">
+              <div>
+                <label>Sets</label>
+                <input id="b-sets" type="number" value="3" min="1" />
+              </div>
+              <div>
+                <label>Reps</label>
+                <input id="b-reps" type="number" value="8" min="1" />
+              </div>
+              <div>
+                <label>Target Weight</label>
+                <input id="b-weight" type="number" step="0.5" value="20" min="0" oninput="previewBuilderPlates()" />
+              </div>
+              <div>
+                <label>Rest (sec)</label>
+                <input id="b-rest" type="number" value="90" min="0" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div>
+                <label>Set Type</label>
+                <select id="b-set-type">
+                  <option value="Working">Working</option>
+                  <option value="Warm-up">Warm-up</option>
+                  <option value="Drop Set">Drop Set</option>
+                  <option value="AMRAP">AMRAP</option>
+                </select>
+              </div>
+              <div>
+                <label>Superset Group (optional)</label>
+                <input id="b-superset" placeholder="e.g. A1, A2" />
+              </div>
+            </div>
+            <div id="builder-plate-preview" class="muted" style="margin-top: 8px;"></div>
+            <button type="button" class="secondary" onclick="addExerciseToDraft()">+ Add Exercise to Plan</button>
+          </div>
+
+          <div id="draft-exercises-list" style="margin-top: 12px;"></div>
+          <button type="button" onclick="saveManualTemplate()">Save Workout Plan</button>
+          <div class="muted" id="tpl-save-msg" style="margin-top: 6px;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>Saved Workout Plans</h2>
+        <div class="muted">Click <strong>Start Live Workout</strong> on any plan to load its sets and plate math into the Live Tracker.</div>
+        <div id="templates-list" style="margin-top: 10px;"></div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Exercise Library</h2>
+          <div class="muted">Add custom exercises and link required equipment and plate loading.</div>
+          <form id="exercise-lib-form">
+            <div class="row-2">
+              <div>
+                <label>Exercise Name</label>
+                <input id="ex-name" placeholder="e.g. Incline Barbell Press" required />
+              </div>
+              <div>
+                <label>Muscle Group</label>
+                <input id="ex-muscle" placeholder="Chest / Back / Legs" value="Full Body" />
+              </div>
+            </div>
+            <div class="row-3">
+              <div>
+                <label>Uses Plates?</label>
+                <select id="ex-uses-plates">
+                  <option value="1">Yes (Bar + Plates)</option>
+                  <option value="0">No</option>
+                </select>
+              </div>
+              <div>
+                <label>Bar Weight</label>
+                <input id="ex-bar-weight" type="number" step="0.5" value="20" />
+              </div>
+              <div>
+                <label>Default Rest (s)</label>
+                <input id="ex-rest" type="number" value="90" />
+              </div>
+            </div>
+            <label>Equipment Required</label>
+            <div class="eq-checks" id="ex-eq-checkboxes"></div>
+            <button type="submit">Add to Exercise Library</button>
+          </form>
+          <div id="exercise-library-list" style="margin-top: 12px;"></div>
+        </div>
+
+        <div class="card">
+          <h2>Gym Equipment &amp; Plates Inventory</h2>
+          <div class="muted">Manage your equipment and plate counts so the builder and AI coach calculate exact plate loadouts.</div>
+          <form id="equipment-form" style="margin-bottom: 12px;">
+            <div class="row-3">
+              <div>
+                <label>Equipment Name</label>
+                <input id="eq-name" placeholder="e.g. EZ Curl Bar" required />
+              </div>
+              <div>
+                <label>Category</label>
+                <input id="eq-cat" placeholder="Barbell / Rack" value="Equipment" />
+              </div>
+              <div>
+                <label>Bar Weight (if bar)</label>
+                <input id="eq-bar" type="number" step="0.5" value="0" />
+              </div>
+            </div>
+            <button type="submit" class="secondary">+ Add Equipment</button>
+          </form>
+          <div id="equipment-list"></div>
+
+          <h3 style="margin-top: 16px;">Weight Plates</h3>
+          <form id="plate-form">
+            <div class="row-3">
+              <div>
+                <label>Plate Weight</label>
+                <input id="pl-weight" type="number" step="0.25" placeholder="20" required />
+              </div>
+              <div>
+                <label>Total Plates Count</label>
+                <input id="pl-qty" type="number" step="1" placeholder="2" required />
+              </div>
+              <div>
+                <label>Unit</label>
+                <select id="pl-unit">
+                  <option value="kg">kg</option>
+                  <option value="lb">lb</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" class="secondary">Save / Update Plate</button>
+          </form>
+          <div id="plates-list" style="margin-top: 10px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== LIVE TRACKER TAB ==================== -->
+    <div id="view-live" class="view">
+      <div class="timer-banner">
+        <div>
+          <div class="muted">Live Heart Rate</div>
+          <div style="font-size: 1.4rem; font-weight: 700;" id="live-tab-hr">-- bpm</div>
+        </div>
+        <div>
+          <div class="muted">Rest Countdown Timer</div>
+          <div class="timer-clock" id="rest-timer-display">00:00</div>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button type="button" class="small secondary" onclick="adjustRestTimer(-15)">-15s</button>
+          <button type="button" class="small secondary" onclick="adjustRestTimer(15)">+15s</button>
+          <button type="button" class="small secondary" onclick="startRestTimer(90)">90s</button>
+          <button type="button" class="small danger" onclick="stopRestTimer()">Stop</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="row-2">
+          <div>
+            <label style="margin-top: 0;">Load Saved Plan</label>
+            <div class="row-2" style="gap: 6px;">
+              <select id="live-plan-select"></select>
+              <button type="button" style="margin-top: 4px;" onclick="loadSelectedPlanIntoLive()">Load Plan</button>
+            </div>
+          </div>
+          <div>
+            <label style="margin-top: 0;">Session Title</label>
+            <input id="live-session-title" placeholder="e.g. Garage Upper Body Session" />
+          </div>
+        </div>
+
+        <div class="row-3" style="margin-top: 8px;">
+          <div>
+            <label>Quick-Add Exercise</label>
+            <select id="live-add-ex-select"></select>
+          </div>
+          <div>
+            <label>Sets × Reps @ Weight</label>
+            <div class="row-3" style="gap: 4px;">
+              <input id="live-add-sets" type="number" value="3" min="1" />
+              <input id="live-add-reps" type="number" value="10" min="1" />
+              <input id="live-add-weight" type="number" step="0.5" value="20" min="0" />
+            </div>
+          </div>
+          <div>
+            <label>&nbsp;</label>
+            <button type="button" class="secondary" style="margin-top: 4px;" onclick="addAdHocExerciseToLive()">+ Add Exercise</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="live-exercises-container"></div>
+
+      <div class="card">
+        <h2>Finish &amp; Save Workout</h2>
+        <div class="row-3">
+          <div>
+            <label>Peak BPM (auto-tracked or manual)</label>
+            <input id="live-hr-peak" type="number" placeholder="152" />
+          </div>
+          <div>
+            <label>Avg BPM (optional)</label>
+            <input id="live-hr-avg" type="number" placeholder="126" />
+          </div>
+          <div>
+            <label>Extra HA Entities (optional)</label>
+            <input id="live-extra-entities" placeholder="sensor.rower_distance" />
+          </div>
+        </div>
+        <label>Session Notes</label>
+        <textarea id="live-session-notes" rows="2" placeholder="How did the session feel?"></textarea>
+        <button type="button" onclick="finishLiveWorkout()">Complete &amp; Save Workout</button>
+        <div class="muted" id="live-save-msg" style="margin-top: 8px;"></div>
+      </div>
+    </div>
+
+    <!-- ==================== SETTINGS TAB ==================== -->
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
@@ -1145,15 +2112,693 @@ def ui() -> str:
   <script>
     let conversationId = null;
     let configuredEntities = [];
+    let equipmentInventory = [];
+    let platesInventory = [];
+    let exerciseLibrary = [];
+    let savedTemplates = [];
+    let draftPlanExercises = [];
+
+    // Live workout state
+    let liveBlocks = [];
+    let liveHrStart = null;
+    let liveHrPeak = null;
+    let restRemaining = 0;
+    let restInterval = null;
 
     function switchTab(tabName) {
-      const isDash = tabName === "dashboard";
-      document.getElementById("view-dashboard").classList.toggle("active", isDash);
-      document.getElementById("view-settings").classList.toggle("active", !isDash);
-      document.getElementById("tab-dashboard").classList.toggle("active", isDash);
-      document.getElementById("tab-settings").classList.toggle("active", !isDash);
+      ["dashboard", "builder", "live", "settings"].forEach(t => {
+        document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
+        document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
+      });
     }
 
+    // ---------- Client-side Plate Calculator (mirrors backend) ----------
+    function calcPlatesClient(targetWeight, barWeight) {
+      const unit = platesInventory.length ? platesInventory[0].unit : "kg";
+      if (targetWeight <= 0) {
+        return { achievable: true, text: "Bodyweight / no plates", perSide: [] };
+      }
+      if (targetWeight < barWeight) {
+        return {
+          achievable: false,
+          text: `Target ${targetWeight}${unit} is below bar weight (${barWeight}${unit})`,
+          perSide: [],
+        };
+      }
+      let rem = Math.round(((targetWeight - barWeight) / 2) * 1000) / 1000;
+      const perSide = [];
+      const sorted = [...platesInventory].sort((a, b) => b.weight - a.weight);
+      for (const p of sorted) {
+        const pairs = Math.floor(p.quantity / 2);
+        if (p.weight <= 0 || pairs <= 0) continue;
+        const take = Math.min(Math.floor((rem + 1e-6) / p.weight), pairs);
+        if (take > 0) {
+          perSide.push(`${take}×${p.weight}${unit}`);
+          rem = Math.round((rem - take * p.weight) * 1000) / 1000;
+        }
+      }
+      const achieved = Math.round((barWeight + (targetWeight - barWeight - rem * 2)) * 100) / 100;
+      const exact = Math.abs(achieved - targetWeight) < 0.01;
+      const sideStr = perSide.length ? perSide.join(" + ") + " per side" : "Empty bar";
+      return {
+        achievable: exact,
+        text: exact
+          ? `Exact (${barWeight}${unit} bar + ${sideStr})`
+          : `Short by ${Math.round((targetWeight - achieved) * 100) / 100}${unit} — closest ${achieved}${unit} (${sideStr})`,
+      };
+    }
+
+    // ---------- Equipment, Plates & Exercise Library ----------
+    async function loadEquipmentAndLibrary() {
+      const [eqRes, exRes] = await Promise.all([
+        fetch("api/equipment"),
+        fetch("api/exercises"),
+      ]);
+      const eqData = await eqRes.json();
+      equipmentInventory = eqData.equipment || [];
+      platesInventory = eqData.plates || [];
+      exerciseLibrary = await exRes.json();
+
+      renderEquipmentAndPlates();
+      renderExerciseLibrary();
+      populateExerciseSelects();
+    }
+
+    function renderEquipmentAndPlates() {
+      const eqEl = document.getElementById("equipment-list");
+      eqEl.innerHTML = equipmentInventory.length
+        ? equipmentInventory.map(eq => `
+            <div class="list-row">
+              <div>
+                <strong>${eq.name}</strong> <span class="badge">${eq.category}</span>
+                ${eq.bar_weight > 0 ? `<span class="muted"> • Bar: ${eq.bar_weight}kg</span>` : ""}
+              </div>
+              <button type="button" class="danger" onclick="deleteEquipment(${eq.id})">Remove</button>
+            </div>
+          `).join("")
+        : `<div class="muted">No equipment added yet.</div>`;
+
+      const plEl = document.getElementById("plates-list");
+      plEl.innerHTML = platesInventory.length
+        ? platesInventory.map(p => `
+            <div class="list-row">
+              <div>
+                <strong>${p.weight} ${p.unit}</strong> × ${p.quantity} plates
+                <span class="muted">(${Math.floor(p.quantity / 2)} pairs)</span>
+              </div>
+              <button type="button" class="danger" onclick="deletePlate(${p.id})">Remove</button>
+            </div>
+          `).join("")
+        : `<div class="muted">No plates configured yet.</div>`;
+
+      const checksEl = document.getElementById("ex-eq-checkboxes");
+      checksEl.innerHTML = equipmentInventory.map(eq => `
+        <label class="eq-chip">
+          <input type="checkbox" value="${eq.name}" /> ${eq.name}
+        </label>
+      `).join("");
+    }
+
+    function renderExerciseLibrary() {
+      const listEl = document.getElementById("exercise-library-list");
+      if (!exerciseLibrary.length) {
+        listEl.innerHTML = `<div class="muted">No exercises in library yet.</div>`;
+        return;
+      }
+      listEl.innerHTML = exerciseLibrary.map(ex => {
+        const eqStr = (ex.equipment_required || []).join(", ") || "None";
+        const lastStr = ex.last_logged
+          ? ` • Last: ${ex.last_logged.actual_weight ?? 0} × ${ex.last_logged.actual_reps ?? 0}`
+          : "";
+        return `
+          <div class="list-row">
+            <div>
+              <strong>${ex.name}</strong> <span class="badge">${ex.muscle_group}</span>
+              ${ex.uses_plates ? `<span class="badge ok">Plates (${ex.bar_weight} bar)</span>` : ""}
+              <br/>
+              <span class="muted">Equipment: ${eqStr} • Rest: ${ex.default_rest_sec}s${lastStr}</span>
+            </div>
+            <button type="button" class="danger" onclick="deleteExercise(${ex.id})">Delete</button>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function populateExerciseSelects() {
+      const opts = exerciseLibrary.map(ex =>
+        `<option value="${ex.id}">${ex.name} (${ex.muscle_group})</option>`
+      ).join("");
+      document.getElementById("builder-ex-select").innerHTML = opts;
+      document.getElementById("live-add-ex-select").innerHTML = opts;
+      onBuilderExerciseSelect();
+    }
+
+    function onBuilderExerciseSelect() {
+      const id = Number(document.getElementById("builder-ex-select").value);
+      const ex = exerciseLibrary.find(e => e.id === id);
+      if (!ex) return;
+      document.getElementById("b-rest").value = ex.default_rest_sec || 90;
+      if (ex.last_logged && ex.last_logged.actual_weight !== null) {
+        document.getElementById("b-weight").value = ex.last_logged.actual_weight;
+        if (ex.last_logged.actual_reps) document.getElementById("b-reps").value = ex.last_logged.actual_reps;
+      } else if (ex.uses_plates) {
+        document.getElementById("b-weight").value = ex.bar_weight || 20;
+      } else {
+        document.getElementById("b-weight").value = 0;
+      }
+      previewBuilderPlates();
+    }
+
+    function previewBuilderPlates() {
+      const id = Number(document.getElementById("builder-ex-select").value);
+      const ex = exerciseLibrary.find(e => e.id === id);
+      const previewEl = document.getElementById("builder-plate-preview");
+      if (!ex) {
+        previewEl.textContent = "";
+        return;
+      }
+      if (!ex.uses_plates) {
+        previewEl.textContent = `Equipment: ${(ex.equipment_required || []).join(", ") || "None"}`;
+        return;
+      }
+      const w = Number(document.getElementById("b-weight").value || 0);
+      const res = calcPlatesClient(w, Number(ex.bar_weight || 20));
+      previewEl.innerHTML = `<span class="badge ${res.achievable ? "ok" : "warn"}">${res.text}</span>`;
+    }
+
+    document.getElementById("equipment-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const body = {
+        name: document.getElementById("eq-name").value.trim(),
+        category: document.getElementById("eq-cat").value.trim(),
+        bar_weight: Number(document.getElementById("eq-bar").value || 0),
+      };
+      const res = await fetch("api/equipment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("eq-name").value = "";
+        document.getElementById("eq-bar").value = "0";
+        await loadEquipmentAndLibrary();
+      }
+    });
+
+    async function deleteEquipment(id) {
+      await fetch(`api/equipment/${id}`, { method: "DELETE" });
+      await loadEquipmentAndLibrary();
+    }
+
+    document.getElementById("plate-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const body = {
+        weight: Number(document.getElementById("pl-weight").value),
+        quantity: Number(document.getElementById("pl-qty").value),
+        unit: document.getElementById("pl-unit").value,
+      };
+      const res = await fetch("api/plates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("pl-weight").value = "";
+        document.getElementById("pl-qty").value = "";
+        await loadEquipmentAndLibrary();
+        await loadTemplates();
+      }
+    });
+
+    async function deletePlate(id) {
+      await fetch(`api/plates/${id}`, { method: "DELETE" });
+      await loadEquipmentAndLibrary();
+      await loadTemplates();
+    }
+
+    document.getElementById("exercise-lib-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const checked = Array.from(document.querySelectorAll("#ex-eq-checkboxes input:checked")).map(c => c.value);
+      const body = {
+        name: document.getElementById("ex-name").value.trim(),
+        muscle_group: document.getElementById("ex-muscle").value.trim(),
+        uses_plates: document.getElementById("ex-uses-plates").value === "1",
+        bar_weight: Number(document.getElementById("ex-bar-weight").value || 0),
+        default_rest_sec: Number(document.getElementById("ex-rest").value || 90),
+        equipment_required: checked,
+      };
+      const res = await fetch("api/exercises", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("ex-name").value = "";
+        document.querySelectorAll("#ex-eq-checkboxes input:checked").forEach(c => { c.checked = false; });
+        await loadEquipmentAndLibrary();
+      }
+    });
+
+    async function deleteExercise(id) {
+      await fetch(`api/exercises/${id}`, { method: "DELETE" });
+      await loadEquipmentAndLibrary();
+    }
+
+    // ---------- Manual & AI Workout Builder ----------
+    function addExerciseToDraft() {
+      const id = Number(document.getElementById("builder-ex-select").value);
+      const ex = exerciseLibrary.find(e => e.id === id);
+      if (!ex) return;
+      draftPlanExercises.push({
+        exercise_id: ex.id,
+        exercise_name: ex.name,
+        uses_plates: Boolean(ex.uses_plates),
+        bar_weight: Number(ex.bar_weight || 20),
+        equipment_required: ex.equipment_required || [],
+        sets_count: Number(document.getElementById("b-sets").value || 3),
+        target_reps: Number(document.getElementById("b-reps").value || 8),
+        target_weight: Number(document.getElementById("b-weight").value || 0),
+        rest_sec: Number(document.getElementById("b-rest").value || 90),
+        set_type: document.getElementById("b-set-type").value,
+        superset_group: document.getElementById("b-superset").value.trim(),
+      });
+      renderDraftExercises();
+    }
+
+    function removeDraftExercise(idx) {
+      draftPlanExercises.splice(idx, 1);
+      renderDraftExercises();
+    }
+
+    function moveDraftExercise(idx, dir) {
+      const target = idx + dir;
+      if (target < 0 || target >= draftPlanExercises.length) return;
+      const tmp = draftPlanExercises[idx];
+      draftPlanExercises[idx] = draftPlanExercises[target];
+      draftPlanExercises[target] = tmp;
+      renderDraftExercises();
+    }
+
+    function renderDraftExercises() {
+      const el = document.getElementById("draft-exercises-list");
+      if (!draftPlanExercises.length) {
+        el.innerHTML = `<div class="muted">No exercises added to this draft plan yet.</div>`;
+        return;
+      }
+      el.innerHTML = draftPlanExercises.map((item, idx) => {
+        const plateInfo = item.uses_plates
+          ? calcPlatesClient(item.target_weight, item.bar_weight)
+          : null;
+        return `
+          <div class="list-row">
+            <div>
+              <strong>${idx + 1}. ${item.exercise_name}</strong>
+              ${item.superset_group ? `<span class="badge">${item.superset_group}</span>` : ""}
+              <span class="badge">${item.set_type}</span><br/>
+              <span class="muted">${item.sets_count} sets × ${item.target_reps} reps @ ${item.target_weight} • Rest ${item.rest_sec}s</span>
+              ${plateInfo ? `<br/><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span>` : ""}
+            </div>
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="small secondary" onclick="moveDraftExercise(${idx}, -1)">↑</button>
+              <button type="button" class="small secondary" onclick="moveDraftExercise(${idx}, 1)">↓</button>
+              <button type="button" class="danger" onclick="removeDraftExercise(${idx})">×</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function saveManualTemplate() {
+      const msg = document.getElementById("tpl-save-msg");
+      const name = document.getElementById("tpl-name").value.trim();
+      if (!name) {
+        msg.textContent = "Please enter a plan name.";
+        return;
+      }
+      if (!draftPlanExercises.length) {
+        msg.textContent = "Add at least one exercise before saving.";
+        return;
+      }
+      const body = {
+        name,
+        split_tag: document.getElementById("tpl-tag").value.trim() || "Strength",
+        notes: document.getElementById("tpl-notes").value.trim(),
+        created_by: "user",
+        exercises: draftPlanExercises.map((d, i) => ({
+          sort_order: i,
+          superset_group: d.superset_group,
+          exercise_id: d.exercise_id,
+          exercise_name: d.exercise_name,
+          sets_count: d.sets_count,
+          target_reps: d.target_reps,
+          target_weight: d.target_weight,
+          set_type: d.set_type,
+          rest_sec: d.rest_sec,
+        })),
+      };
+      const res = await fetch("api/templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("tpl-name").value = "";
+        document.getElementById("tpl-notes").value = "";
+        draftPlanExercises = [];
+        renderDraftExercises();
+        msg.textContent = "Workout plan saved!";
+        await loadTemplates();
+      } else {
+        const err = await res.json();
+        msg.textContent = err.detail || "Failed to save workout plan.";
+      }
+    }
+
+    async function generateAiPlan() {
+      const goal = document.getElementById("ai-plan-goal").value.trim();
+      const splitTag = document.getElementById("ai-plan-tag").value.trim() || "AI Plan";
+      const msg = document.getElementById("ai-plan-msg");
+      if (!goal) {
+        msg.textContent = "Describe your workout goal first.";
+        return;
+      }
+      msg.textContent = "Asking AI Health Coach to design and save your plan...";
+      const res = await fetch("api/coach/generate-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal, split_tag: splitTag, save_to_db: true }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById("ai-plan-goal").value = "";
+        msg.textContent = `Saved AI workout plan: "${data.template.name}"!`;
+        await loadTemplates();
+      } else {
+        msg.textContent = `Error: ${data.detail || "Could not generate plan"}`;
+      }
+    }
+
+    async function loadTemplates() {
+      const res = await fetch("api/templates");
+      savedTemplates = await res.json();
+
+      const liveSel = document.getElementById("live-plan-select");
+      liveSel.innerHTML = savedTemplates.length
+        ? savedTemplates.map(t => `<option value="${t.id}">${t.name} (${t.split_tag})</option>`).join("")
+        : `<option value="">No saved plans yet</option>`;
+
+      const listEl = document.getElementById("templates-list");
+      if (!savedTemplates.length) {
+        listEl.innerHTML = `<div class="muted">No saved workout plans yet. Create one above or generate one with the AI Coach.</div>`;
+        return;
+      }
+      listEl.innerHTML = savedTemplates.map(tpl => {
+        const exHtml = (tpl.exercises || []).map(ex => {
+          const pl = ex.plate_loadout;
+          const badge = pl
+            ? `<span class="badge ${pl.achievable ? "ok" : "warn"}">${pl.note}</span>`
+            : "";
+          return `
+            <div class="muted" style="margin-top: 4px;">
+              • <strong>${ex.exercise_name}</strong> (${ex.sets_count}×${ex.target_reps} @ ${ex.target_weight}, ${ex.rest_sec}s rest) ${badge}
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="log-item">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <div>
+                <strong>${tpl.name}</strong> <span class="badge">${tpl.split_tag}</span>
+                ${tpl.created_by === "ai_coach" ? `<span class="badge ok">AI Coach</span>` : ""}
+              </div>
+              <div style="display: flex; gap: 6px;">
+                <button type="button" class="small" onclick="startLiveFromTemplate(${tpl.id})">Start Live Workout</button>
+                <button type="button" class="danger" onclick="deleteTemplate(${tpl.id})">Delete</button>
+              </div>
+            </div>
+            ${tpl.notes ? `<div class="muted" style="margin-top: 4px;">${tpl.notes}</div>` : ""}
+            ${exHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function deleteTemplate(tplId) {
+      await fetch(`api/templates/${tplId}`, { method: "DELETE" });
+      await loadTemplates();
+    }
+
+    // ---------- Live Exercise Tracker & Rest Timer ----------
+    function startLiveFromTemplate(tplId) {
+      const tpl = savedTemplates.find(t => t.id === tplId);
+      if (!tpl) return;
+      document.getElementById("live-session-title").value = tpl.name;
+      liveBlocks = (tpl.exercises || []).map(ex => {
+        const sets = [];
+        for (let i = 1; i <= (ex.sets_count || 3); i++) {
+          sets.push({
+            set_number: i,
+            set_type: ex.set_type || "Working",
+            target_reps: ex.target_reps || 10,
+            target_weight: ex.target_weight || 0,
+            actual_reps: ex.target_reps || 10,
+            actual_weight: ex.target_weight || 0,
+            rest_sec: ex.rest_sec || 90,
+            completed: false,
+          });
+        }
+        return {
+          exercise_name: ex.exercise_name,
+          superset_group: ex.superset_group || "",
+          uses_plates: Boolean(ex.uses_plates),
+          bar_weight: Number(ex.bar_weight || 20),
+          equipment_required: ex.equipment_required || [],
+          sets,
+        };
+      });
+      liveHrStart = null;
+      liveHrPeak = null;
+      renderLiveBlocks();
+      switchTab("live");
+    }
+
+    function loadSelectedPlanIntoLive() {
+      const id = Number(document.getElementById("live-plan-select").value);
+      if (id) startLiveFromTemplate(id);
+    }
+
+    function addAdHocExerciseToLive() {
+      const id = Number(document.getElementById("live-add-ex-select").value);
+      const ex = exerciseLibrary.find(e => e.id === id);
+      if (!ex) return;
+      const setsCount = Number(document.getElementById("live-add-sets").value || 3);
+      const reps = Number(document.getElementById("live-add-reps").value || 10);
+      const weight = Number(document.getElementById("live-add-weight").value || 0);
+      const sets = [];
+      for (let i = 1; i <= setsCount; i++) {
+        sets.push({
+          set_number: i,
+          set_type: "Working",
+          target_reps: reps,
+          target_weight: weight,
+          actual_reps: reps,
+          actual_weight: weight,
+          rest_sec: ex.default_rest_sec || 90,
+          completed: false,
+        });
+      }
+      liveBlocks.push({
+        exercise_name: ex.name,
+        superset_group: "",
+        uses_plates: Boolean(ex.uses_plates),
+        bar_weight: Number(ex.bar_weight || 20),
+        equipment_required: ex.equipment_required || [],
+        sets,
+      });
+      renderLiveBlocks();
+    }
+
+    function addSetToLiveBlock(blockIdx) {
+      const blk = liveBlocks[blockIdx];
+      if (!blk) return;
+      const prev = blk.sets[blk.sets.length - 1] || {
+        target_reps: 10,
+        target_weight: 0,
+        actual_reps: 10,
+        actual_weight: 0,
+        rest_sec: 90,
+        set_type: "Working",
+      };
+      blk.sets.push({
+        set_number: blk.sets.length + 1,
+        set_type: prev.set_type,
+        target_reps: prev.target_reps,
+        target_weight: prev.target_weight,
+        actual_reps: prev.actual_reps,
+        actual_weight: prev.actual_weight,
+        rest_sec: prev.rest_sec,
+        completed: false,
+      });
+      renderLiveBlocks();
+    }
+
+    function updateLiveSetField(blockIdx, setIdx, field, value) {
+      const s = liveBlocks[blockIdx]?.sets[setIdx];
+      if (!s) return;
+      s[field] = Number(value);
+      if (field === "actual_weight") {
+        renderLiveBlocks();
+      }
+    }
+
+    function toggleLiveSetComplete(blockIdx, setIdx, checked) {
+      const s = liveBlocks[blockIdx]?.sets[setIdx];
+      if (!s) return;
+      s.completed = checked;
+      if (checked && s.rest_sec > 0) {
+        startRestTimer(s.rest_sec);
+      }
+      renderLiveBlocks();
+    }
+
+    function renderLiveBlocks() {
+      const container = document.getElementById("live-exercises-container");
+      if (!liveBlocks.length) {
+        container.innerHTML = `<div class="card" style="margin-bottom: 16px;"><div class="muted">Load a saved plan above or quick-add an exercise to start tracking sets live.</div></div>`;
+        return;
+      }
+      container.innerHTML = liveBlocks.map((blk, bIdx) => {
+        const nextSet = blk.sets.find(s => !s.completed) || blk.sets[blk.sets.length - 1];
+        const activeWeight = nextSet ? Number(nextSet.actual_weight || 0) : 0;
+        const plateInfo = blk.uses_plates ? calcPlatesClient(activeWeight, blk.bar_weight) : null;
+
+        const rowsHtml = blk.sets.map((s, sIdx) => `
+          <tr style="${s.completed ? "opacity: 0.65;" : ""}">
+            <td>${s.set_number} <span class="muted">(${s.set_type})</span></td>
+            <td class="muted">${s.target_reps} × ${s.target_weight}</td>
+            <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_weight', this.value)" /></td>
+            <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_reps', this.value)" /></td>
+            <td><input type="checkbox" style="width: 20px; height: 20px;" ${s.completed ? "checked" : ""} onchange="toggleLiveSetComplete(${bIdx}, ${sIdx}, this.checked)" /></td>
+          </tr>
+        `).join("");
+
+        return `
+          <div class="card" style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <div>
+                <h2 style="margin-bottom: 4px;">${blk.exercise_name} ${blk.superset_group ? `<span class="badge">${blk.superset_group}</span>` : ""}</h2>
+                <div class="muted">Equipment: ${(blk.equipment_required || []).join(", ") || "None"}</div>
+              </div>
+              <button type="button" class="small secondary" onclick="addSetToLiveBlock(${bIdx})">+ Add Set</button>
+            </div>
+            ${plateInfo ? `<div style="margin-top: 6px;"><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span></div>` : ""}
+            <table class="set-table">
+              <thead>
+                <tr>
+                  <th>Set</th>
+                  <th>Target</th>
+                  <th>Weight</th>
+                  <th>Reps</th>
+                  <th>Done</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function updateTimerDisplay() {
+      const mins = Math.floor(Math.max(0, restRemaining) / 60);
+      const secs = Math.max(0, restRemaining) % 60;
+      document.getElementById("rest-timer-display").textContent =
+        `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function startRestTimer(seconds) {
+      stopRestTimer();
+      restRemaining = seconds;
+      updateTimerDisplay();
+      restInterval = setInterval(() => {
+        restRemaining -= 1;
+        updateTimerDisplay();
+        if (restRemaining <= 0) {
+          stopRestTimer();
+          document.getElementById("rest-timer-display").textContent = "GO!";
+        }
+      }, 1000);
+    }
+
+    function adjustRestTimer(delta) {
+      restRemaining = Math.max(0, restRemaining + delta);
+      updateTimerDisplay();
+    }
+
+    function stopRestTimer() {
+      if (restInterval) {
+        clearInterval(restInterval);
+        restInterval = null;
+      }
+    }
+
+    async function finishLiveWorkout() {
+      const msg = document.getElementById("live-save-msg");
+      const title = document.getElementById("live-session-title").value.trim() || "Live Workout Session";
+      const allSets = [];
+      liveBlocks.forEach(blk => {
+        blk.sets.forEach(s => {
+          allSets.push({
+            exercise_name: blk.exercise_name,
+            set_number: s.set_number,
+            set_type: s.set_type,
+            target_reps: s.target_reps,
+            target_weight: s.target_weight,
+            actual_reps: s.actual_reps,
+            actual_weight: s.actual_weight,
+            rest_sec: s.rest_sec,
+            completed: Boolean(s.completed),
+          });
+        });
+      });
+
+      const peakInput = document.getElementById("live-hr-peak").value;
+      const avgInput = document.getElementById("live-hr-avg").value;
+      const extraRaw = document.getElementById("live-extra-entities").value;
+      const body = {
+        title,
+        notes: document.getElementById("live-session-notes").value.trim(),
+        hr_start: liveHrStart,
+        hr_peak: peakInput ? Number(peakInput) : liveHrPeak,
+        hr_avg: avgInput ? Number(avgInput) : null,
+        extra_entities: extraRaw.split(",").map(s => s.trim()).filter(Boolean),
+        sets: allSets,
+      };
+      const res = await fetch("api/workouts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        stopRestTimer();
+        liveBlocks = [];
+        liveHrStart = null;
+        liveHrPeak = null;
+        document.getElementById("live-session-title").value = "";
+        document.getElementById("live-session-notes").value = "";
+        document.getElementById("live-hr-peak").value = "";
+        document.getElementById("live-hr-avg").value = "";
+        renderLiveBlocks();
+        msg.textContent = "Workout and all sets saved!";
+        await loadWorkouts();
+        await loadEquipmentAndLibrary();
+      } else {
+        msg.textContent = "Error saving workout.";
+      }
+    }
+
+    // ---------- Settings, Telemetry, Charts & Food Log ----------
     function populateTrendSelect(entities) {
       const sel = document.getElementById("trend-metric");
       const prevVal = sel.value;
@@ -1182,7 +2827,7 @@ def ui() -> str:
         customList.innerHTML = `<div class="muted">No custom metrics added yet.</div>`;
       } else {
         customList.innerHTML = customs.map(c => `
-          <div class="custom-row">
+          <div class="list-row">
             <div>
               <strong>${c.label}</strong> <span class="muted">(${c.metric_key})</span><br/>
               <span class="muted">${c.entity_id || "No entity set"} ${c.unit_hint ? "• " + c.unit_hint : ""}</span>
@@ -1465,6 +3110,17 @@ def ui() -> str:
         const res = await fetch("api/telemetry?record=true");
         const data = await res.json();
         renderStatsGrid(data.metrics || {}, data.ordered_keys || []);
+        const bpm = data.hr_bpm;
+        document.getElementById("live-tab-hr").textContent =
+          bpm !== null && bpm !== undefined ? `${bpm} bpm` : (data.hr_state || "-- bpm");
+        if (bpm !== null && bpm !== undefined && liveBlocks.length) {
+          if (liveHrStart === null) liveHrStart = bpm;
+          if (liveHrPeak === null || bpm > liveHrPeak) {
+            liveHrPeak = bpm;
+            const peakEl = document.getElementById("live-hr-peak");
+            if (!peakEl.value || Number(peakEl.value) < bpm) peakEl.value = bpm;
+          }
+        }
         statusEl.textContent = data.errors?.length
           ? `Last sync: ${new Date().toLocaleTimeString()} (some entities unavailable)`
           : `Last sync: ${new Date().toLocaleTimeString()}`;
@@ -1486,41 +3142,18 @@ def ui() -> str:
         el.textContent = "No workouts logged yet.";
         return;
       }
-      el.innerHTML = items.map(w => `
-        <div class="log-item">
-          <strong>${w.title}</strong> <span class="muted">(${w.created_at.slice(0, 16).replace("T", " ")})</span><br/>
-          <span class="muted">Start HR: ${w.hr_start ?? "-"} | Avg HR: ${w.hr_avg ?? "-"} | Peak HR: ${w.hr_peak ?? "-"}</span>
-          ${w.notes ? `<div>${w.notes}</div>` : ""}
-        </div>
-      `).join("");
+      el.innerHTML = items.map(w => {
+        const completedSets = (w.sets || []).filter(s => s.completed);
+        const vol = completedSets.reduce((acc, s) => acc + (Number(s.actual_weight || 0) * Number(s.actual_reps || 0)), 0);
+        return `
+          <div class="log-item">
+            <strong>${w.title}</strong> <span class="muted">(${w.created_at.slice(0, 16).replace("T", " ")})</span><br/>
+            <span class="muted">Start HR: ${w.hr_start ?? "-"} | Avg HR: ${w.hr_avg ?? "-"} | Peak HR: ${w.hr_peak ?? "-"} | Sets: ${completedSets.length} | Volume: ${Math.round(vol)}</span>
+            ${w.notes ? `<div>${w.notes}</div>` : ""}
+          </div>
+        `;
+      }).join("");
     }
-
-    document.getElementById("workout-form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const extraRaw = document.getElementById("w-extra").value;
-      const extraEntities = extraRaw.split(",").map(s => s.trim()).filter(Boolean);
-      const peakVal = document.getElementById("w-peak").value;
-      const avgVal = document.getElementById("w-avg").value;
-      const body = {
-        title: document.getElementById("w-title").value,
-        notes: document.getElementById("w-notes").value,
-        hr_peak: peakVal ? Number(peakVal) : null,
-        hr_avg: avgVal ? Number(avgVal) : null,
-        extra_entities: extraEntities,
-      };
-      const res = await fetch("api/workouts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (res.ok) {
-        document.getElementById("w-title").value = "";
-        document.getElementById("w-notes").value = "";
-        document.getElementById("w-peak").value = "";
-        document.getElementById("w-avg").value = "";
-        await loadWorkouts();
-      }
-    });
 
     async function askCoach() {
       const prompt = document.getElementById("coach-prompt").value.trim();
@@ -1543,6 +3176,10 @@ def ui() -> str:
 
     (async () => {
       await loadEntities();
+      await loadEquipmentAndLibrary();
+      await loadTemplates();
+      renderDraftExercises();
+      renderLiveBlocks();
       await refreshAll();
       await loadFood();
       await loadWorkouts();
