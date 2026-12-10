@@ -105,6 +105,30 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_metric_history_key_time "
             "ON metric_history (metric_key, recorded_at)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS food_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                food_name TEXT NOT NULL,
+                meal_type TEXT DEFAULT 'Meal',
+                calories REAL DEFAULT 0,
+                protein_g REAL DEFAULT 0,
+                carbs_g REAL DEFAULT 0,
+                fat_g REAL DEFAULT 0,
+                fiber_g REAL DEFAULT 0,
+                sodium_mg REAL DEFAULT 0,
+                potassium_mg REAL DEFAULT 0,
+                vitamin_c_mg REAL DEFAULT 0,
+                vitamin_d_mcg REAL DEFAULT 0,
+                iron_mg REAL DEFAULT 0,
+                notes TEXT DEFAULT '',
+                logged_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_food_logs_time ON food_logs (logged_at)"
+        )
 
         defaults = [
             ("live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
@@ -243,6 +267,22 @@ class WorkoutCreate(BaseModel):
     hr_peak: int | None = None
     hr_avg: int | None = None
     extra_entities: list[str] = Field(default_factory=list)
+
+
+class FoodLogCreate(BaseModel):
+    food_name: str = Field(..., min_length=1, max_length=140)
+    meal_type: str = Field(default="Meal", max_length=40)
+    calories: float = Field(default=0.0, ge=0)
+    protein_g: float = Field(default=0.0, ge=0)
+    carbs_g: float = Field(default=0.0, ge=0)
+    fat_g: float = Field(default=0.0, ge=0)
+    fiber_g: float = Field(default=0.0, ge=0)
+    sodium_mg: float = Field(default=0.0, ge=0)
+    potassium_mg: float = Field(default=0.0, ge=0)
+    vitamin_c_mg: float = Field(default=0.0, ge=0)
+    vitamin_d_mcg: float = Field(default=0.0, ge=0)
+    iron_mg: float = Field(default=0.0, ge=0)
+    notes: str = Field(default="", max_length=1000)
 
 
 class CoachRequest(BaseModel):
@@ -462,6 +502,80 @@ def add_manual_metric(point: ManualMetricPoint) -> dict[str, Any]:
     return {"status": "recorded", "metric_key": point.metric_key, "value": point.value}
 
 
+@app.get("/api/food")
+def list_food() -> dict[str, Any]:
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM food_logs ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+        today_rows = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(calories), 0) AS calories,
+                COALESCE(SUM(protein_g), 0) AS protein_g,
+                COALESCE(SUM(carbs_g), 0) AS carbs_g,
+                COALESCE(SUM(fat_g), 0) AS fat_g,
+                COALESCE(SUM(fiber_g), 0) AS fiber_g,
+                COALESCE(SUM(sodium_mg), 0) AS sodium_mg,
+                COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
+                COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
+                COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
+                COALESCE(SUM(iron_mg), 0) AS iron_mg
+            FROM food_logs
+            WHERE logged_at LIKE ?
+            """,
+            (f"{today_prefix}%",),
+        ).fetchone()
+    totals = {k: round(float(today_rows[k]), 1) for k in today_rows.keys()} if today_rows else {}
+    return {"entries": [dict(r) for r in rows], "today_totals": totals}
+
+
+@app.post("/api/food")
+def create_food(payload: FoodLogCreate) -> dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO food_logs (
+                food_name, meal_type, calories, protein_g, carbs_g, fat_g,
+                fiber_g, sodium_mg, potassium_mg, vitamin_c_mg, vitamin_d_mcg, iron_mg,
+                notes, logged_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.food_name.strip(),
+                payload.meal_type.strip() or "Meal",
+                float(payload.calories),
+                float(payload.protein_g),
+                float(payload.carbs_g),
+                float(payload.fat_g),
+                float(payload.fiber_g),
+                float(payload.sodium_mg),
+                float(payload.potassium_mg),
+                float(payload.vitamin_c_mg),
+                float(payload.vitamin_d_mcg),
+                float(payload.iron_mg),
+                payload.notes.strip(),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        entry_id = cur.lastrowid
+    return {"id": entry_id, "food_name": payload.food_name.strip(), "logged_at": now_iso}
+
+
+@app.delete("/api/food/{entry_id}")
+def delete_food(entry_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM food_logs WHERE id = ?", (entry_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Food entry not found.")
+    return {"deleted": entry_id}
+
+
 @app.get("/api/workouts")
 def list_workouts() -> list[dict[str, Any]]:
     with get_conn() as conn:
@@ -555,6 +669,36 @@ def ask_coach(req: CoachRequest) -> dict[str, Any]:
             ).fetchall()
             recent_workouts = [dict(r) for r in rows]
 
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        recent_food = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT food_name, meal_type, calories, protein_g, carbs_g, fat_g, "
+                "fiber_g, sodium_mg, potassium_mg, vitamin_c_mg, vitamin_d_mcg, iron_mg, logged_at "
+                "FROM food_logs ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+        ]
+        food_today = dict(
+            conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(calories), 0) AS calories,
+                    COALESCE(SUM(protein_g), 0) AS protein_g,
+                    COALESCE(SUM(carbs_g), 0) AS carbs_g,
+                    COALESCE(SUM(fat_g), 0) AS fat_g,
+                    COALESCE(SUM(fiber_g), 0) AS fiber_g,
+                    COALESCE(SUM(sodium_mg), 0) AS sodium_mg,
+                    COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
+                    COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
+                    COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
+                    COALESCE(SUM(iron_mg), 0) AS iron_mg
+                FROM food_logs WHERE logged_at LIKE ?
+                """,
+                (f"{today_prefix}%",),
+            ).fetchone()
+        )
+
     latest_metrics: dict[str, Any] = {}
     for cfg in get_configured_entities():
         key = cfg["metric_key"]
@@ -579,12 +723,14 @@ def ask_coach(req: CoachRequest) -> dict[str, Any]:
     context_payload = {
         "latest_metrics": latest_metrics,
         "recent_workouts": recent_workouts,
+        "nutrition_today": food_today,
+        "recent_food": recent_food,
     }
 
     ha_body: dict[str, Any] = {
         "text": (
-            "You are a concise, practical strength and health coach. "
-            f"Current health metrics & recent workouts: {json.dumps(context_payload)}\n\n"
+            "You are a concise, practical strength, nutrition, and health coach. "
+            f"Current health metrics, workouts, and food log: {json.dumps(context_payload)}\n\n"
             f"User question/request: {req.prompt}"
         ),
         "agent_id": CONVERSATION_AGENT,
@@ -694,7 +840,7 @@ def ui() -> str:
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
       gap: 10px;
       margin-top: 10px;
     }
@@ -750,6 +896,15 @@ def ui() -> str:
     }
     .muted { color: var(--muted); font-size: 0.84rem; }
     .log-item { border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 0.9rem; }
+    .food-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      padding: 8px 0;
+      font-size: 0.88rem;
+    }
     .coach-box {
       white-space: pre-wrap;
       background: var(--surface-2);
@@ -762,13 +917,14 @@ def ui() -> str:
     }
     svg.chart {
       width: 100%;
-      height: 165px;
+      height: 185px;
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 8px;
       margin-top: 8px;
     }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
     .custom-row {
       display: flex;
       align-items: center;
@@ -804,7 +960,7 @@ def ui() -> str:
         <div class="card">
           <h2>Heart Rate Trend</h2>
           <div class="muted">Live HR (bright orange) &amp; Resting HR (soft amber)</div>
-          <svg id="hr-chart" class="chart" viewBox="0 0 400 165"></svg>
+          <svg id="hr-chart" class="chart" viewBox="0 0 420 185"></svg>
         </div>
 
         <div class="card">
@@ -822,7 +978,91 @@ def ui() -> str:
               </div>
             </div>
           </div>
-          <svg id="metric-chart" class="chart" viewBox="0 0 400 165"></svg>
+          <svg id="metric-chart" class="chart" viewBox="0 0 420 185"></svg>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>Food Log — Macros &amp; Micros (Today)</h2>
+        <div class="stats-grid" id="nutrition-totals"></div>
+        <div class="grid" style="margin-top: 14px; margin-bottom: 0;">
+          <div>
+            <form id="food-form">
+              <div class="row-2">
+                <div>
+                  <label>Food / Meal</label>
+                  <input id="f-name" placeholder="e.g. Chicken, rice &amp; broccoli" required />
+                </div>
+                <div>
+                  <label>Meal Type</label>
+                  <select id="f-meal">
+                    <option value="Breakfast">Breakfast</option>
+                    <option value="Lunch">Lunch</option>
+                    <option value="Dinner">Dinner</option>
+                    <option value="Snack">Snack</option>
+                    <option value="Post-Workout">Post-Workout</option>
+                  </select>
+                </div>
+              </div>
+              <div class="muted" style="margin-top: 10px; font-weight: 600;">Macronutrients</div>
+              <div class="row-2">
+                <div>
+                  <label>Calories (kcal)</label>
+                  <input id="f-cal" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Protein (g)</label>
+                  <input id="f-pro" type="number" step="0.1" value="0" />
+                </div>
+              </div>
+              <div class="row-3">
+                <div>
+                  <label>Carbs (g)</label>
+                  <input id="f-carb" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Fat (g)</label>
+                  <input id="f-fat" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Fiber (g)</label>
+                  <input id="f-fib" type="number" step="0.1" value="0" />
+                </div>
+              </div>
+              <div class="muted" style="margin-top: 10px; font-weight: 600;">Micronutrients</div>
+              <div class="row-3">
+                <div>
+                  <label>Sodium (mg)</label>
+                  <input id="f-sod" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Potassium (mg)</label>
+                  <input id="f-pot" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Iron (mg)</label>
+                  <input id="f-iron" type="number" step="0.1" value="0" />
+                </div>
+              </div>
+              <div class="row-2">
+                <div>
+                  <label>Vitamin C (mg)</label>
+                  <input id="f-vitc" type="number" step="0.1" value="0" />
+                </div>
+                <div>
+                  <label>Vitamin D (mcg)</label>
+                  <input id="f-vitd" type="number" step="0.1" value="0" />
+                </div>
+              </div>
+              <label>Notes (optional)</label>
+              <input id="f-notes" placeholder="Portion size or recipe notes" />
+              <button type="submit">Log Food</button>
+            </form>
+          </div>
+          <div>
+            <div class="muted" style="font-weight: 600; margin-bottom: 6px;">Logged Food Entries</div>
+            <div id="food-list" class="muted">Loading...</div>
+          </div>
         </div>
       </div>
 
@@ -853,7 +1093,7 @@ def ui() -> str:
         <div class="card">
           <h2>AI Health Coach</h2>
           <label>Ask Your Coach</label>
-          <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics and recent workouts and suggest progression or recovery adjustments."></textarea>
+          <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics, macros/micros, and workouts."></textarea>
           <button type="button" onclick="askCoach()">Ask Coach</button>
           <div class="coach-box" id="coach-reply">Coach response will appear here...</div>
         </div>
@@ -1036,19 +1276,29 @@ def ui() -> str:
           <div class="stat-box">
             <div class="stat-label">${m.label}</div>
             <div class="stat-val">${displayVal}</div>
-            <div class="stat-label" style="margin-top: 4px; word-break: break-all;">${m.entity_id || "Not configured"}</div>
           </div>
         `;
       }).join("");
     }
 
+    function formatShortTime(isoStr) {
+      if (!isoStr) return "";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr.slice(11, 16);
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
     function drawLineSeries(svg, pointsList) {
-      const w = 400, h = 165, padL = 38, padR = 12, padT = 14, padB = 22;
+      const w = 420, h = 185, padL = 42, padR = 14, padT = 14, padB = 34;
       const allVals = pointsList
         .flatMap(p => p.points.map(pt => Number(pt.value)))
         .filter(v => !Number.isNaN(v));
       if (!allVals.length) {
-        svg.innerHTML = `<text x="200" y="86" text-anchor="middle" fill="#9ca3af" font-size="13">No recorded data points yet</text>`;
+        svg.innerHTML = `
+          <text x="210" y="84" text-anchor="middle" fill="#9ca3af" font-size="13">No recorded data points yet</text>
+          <line x1="${padL}" y1="${padT + (h - padT - padB)}" x2="${w - padR}" y2="${padT + (h - padT - padB)}" stroke="#2c323d" />
+          <text x="210" y="${h - 8}" text-anchor="middle" fill="#9ca3af" font-size="10">Timeline</text>
+        `;
         return;
       }
       let minV = Math.min(...allVals);
@@ -1057,14 +1307,25 @@ def ui() -> str:
 
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
+      const axisY = padT + plotH;
 
       const xPos = (idx, total) => total <= 1 ? padL + plotW / 2 : padL + (idx / (total - 1)) * plotW;
       const yPos = (val) => padT + (1 - (val - minV) / (maxV - minV)) * plotH;
 
+      const primarySeries = pointsList.find(s => s.points && s.points.length) || pointsList[0];
+      const timePts = primarySeries ? primarySeries.points : [];
+      const startLabel = timePts.length ? formatShortTime(timePts[0].recorded_at) : "";
+      const midLabel = timePts.length > 1 ? formatShortTime(timePts[Math.floor((timePts.length - 1) / 2)].recorded_at) : "";
+      const endLabel = timePts.length ? formatShortTime(timePts[timePts.length - 1].recorded_at) : "";
+
       const parts = [
-        `<line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#2c323d" />`,
-        `<text x="${padL - 6}" y="${padT + 6}" text-anchor="end" fill="#9ca3af" font-size="10">${maxV.toFixed(1)}</text>`,
-        `<text x="${padL - 6}" y="${padT + plotH}" text-anchor="end" fill="#9ca3af" font-size="10">${minV.toFixed(1)}</text>`,
+        `<line x1="${padL}" y1="${axisY}" x2="${w - padR}" y2="${axisY}" stroke="#3b4352" />`,
+        `<text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="#9ca3af" font-size="10">${maxV.toFixed(1)}</text>`,
+        `<text x="${padL - 6}" y="${axisY}" text-anchor="end" fill="#9ca3af" font-size="10">${minV.toFixed(1)}</text>`,
+        `<text x="${padL}" y="${h - 14}" text-anchor="start" fill="#9ca3af" font-size="10">${startLabel}</text>`,
+        `<text x="${padL + plotW / 2}" y="${h - 14}" text-anchor="middle" fill="#9ca3af" font-size="10">${midLabel}</text>`,
+        `<text x="${w - padR}" y="${h - 14}" text-anchor="end" fill="#9ca3af" font-size="10">${endLabel}</text>`,
+        `<text x="${padL + plotW / 2}" y="${h - 3}" text-anchor="middle" fill="#6b7280" font-size="9">Time</text>`,
       ];
 
       for (const series of pointsList) {
@@ -1111,6 +1372,91 @@ def ui() -> str:
       });
       document.getElementById("manual-val").value = "";
       await loadCharts();
+    }
+
+    function renderNutrition(data) {
+      const t = data.today_totals || {};
+      const boxes = [
+        { label: "Calories", val: `${t.calories ?? 0} kcal` },
+        { label: "Protein", val: `${t.protein_g ?? 0} g` },
+        { label: "Carbs", val: `${t.carbs_g ?? 0} g` },
+        { label: "Fat", val: `${t.fat_g ?? 0} g` },
+        { label: "Fiber", val: `${t.fiber_g ?? 0} g` },
+        { label: "Sodium", val: `${t.sodium_mg ?? 0} mg` },
+        { label: "Potassium", val: `${t.potassium_mg ?? 0} mg` },
+        { label: "Iron", val: `${t.iron_mg ?? 0} mg` },
+        { label: "Vit C", val: `${t.vitamin_c_mg ?? 0} mg` },
+        { label: "Vit D", val: `${t.vitamin_d_mcg ?? 0} mcg` },
+      ];
+      document.getElementById("nutrition-totals").innerHTML = boxes.map(b => `
+        <div class="stat-box">
+          <div class="stat-label">${b.label}</div>
+          <div class="stat-val" style="font-size: 1.1rem;">${b.val}</div>
+        </div>
+      `).join("");
+
+      const entries = data.entries || [];
+      const listEl = document.getElementById("food-list");
+      if (!entries.length) {
+        listEl.textContent = "No food logged yet.";
+        return;
+      }
+      listEl.innerHTML = entries.map(f => `
+        <div class="food-item">
+          <div>
+            <strong>${f.food_name}</strong> <span class="muted">(${f.meal_type} • ${String(f.logged_at || "").slice(0, 16).replace("T", " ")})</span><br/>
+            <span class="muted">Macros: ${f.calories} kcal | P ${f.protein_g}g | C ${f.carbs_g}g | F ${f.fat_g}g | Fib ${f.fiber_g}g</span><br/>
+            <span class="muted">Micros: Na ${f.sodium_mg}mg | K ${f.potassium_mg}mg | Fe ${f.iron_mg}mg | VitC ${f.vitamin_c_mg}mg | VitD ${f.vitamin_d_mcg}mcg</span>
+            ${f.notes ? `<div>${f.notes}</div>` : ""}
+          </div>
+          <button type="button" class="danger" onclick="deleteFood(${f.id})">Delete</button>
+        </div>
+      `).join("");
+    }
+
+    async function loadFood() {
+      const res = await fetch("api/food");
+      const data = await res.json();
+      renderNutrition(data);
+    }
+
+    document.getElementById("food-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const body = {
+        food_name: document.getElementById("f-name").value.trim(),
+        meal_type: document.getElementById("f-meal").value,
+        calories: Number(document.getElementById("f-cal").value || 0),
+        protein_g: Number(document.getElementById("f-pro").value || 0),
+        carbs_g: Number(document.getElementById("f-carb").value || 0),
+        fat_g: Number(document.getElementById("f-fat").value || 0),
+        fiber_g: Number(document.getElementById("f-fib").value || 0),
+        sodium_mg: Number(document.getElementById("f-sod").value || 0),
+        potassium_mg: Number(document.getElementById("f-pot").value || 0),
+        iron_mg: Number(document.getElementById("f-iron").value || 0),
+        vitamin_c_mg: Number(document.getElementById("f-vitc").value || 0),
+        vitamin_d_mcg: Number(document.getElementById("f-vitd").value || 0),
+        notes: document.getElementById("f-notes").value.trim(),
+      };
+      const res = await fetch("api/food", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("f-name").value = "";
+        document.getElementById("f-notes").value = "";
+        ["f-cal","f-pro","f-carb","f-fat","f-fib","f-sod","f-pot","f-iron","f-vitc","f-vitd"].forEach(id => {
+          document.getElementById(id).value = "0";
+        });
+        await loadFood();
+      }
+    });
+
+    async function deleteFood(id) {
+      const res = await fetch(`api/food/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        await loadFood();
+      }
     }
 
     async function refreshTelemetry() {
@@ -1198,6 +1544,7 @@ def ui() -> str:
     (async () => {
       await loadEntities();
       await refreshAll();
+      await loadFood();
       await loadWorkouts();
       setInterval(refreshAll, 15000);
     })();
