@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,8 @@ if DEFAULT_ENTITIES["live_hr"] == "null":
 if DEFAULT_ENTITIES["workout_toggle"] == "null":
     DEFAULT_ENTITIES["workout_toggle"] = "input_boolean.workout_active"
 
+BUILTIN_KEYS = {"live_hr", "resting_hr", "weight", "body_fat", "workout_toggle"}
+
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "health_assistant.db"
@@ -42,6 +45,12 @@ def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def slugify_metric_key(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", raw.strip().lower().replace(" ", "_"))
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned[:40]
 
 
 def init_db() -> None:
@@ -66,10 +75,20 @@ def init_db() -> None:
                 metric_key TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
                 entity_id TEXT NOT NULL,
-                unit_hint TEXT DEFAULT ''
+                unit_hint TEXT DEFAULT '',
+                is_custom INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(entity_settings)").fetchall()
+        }
+        if "is_custom" not in cols:
+            conn.execute(
+                "ALTER TABLE entity_settings ADD COLUMN is_custom INTEGER NOT NULL DEFAULT 0"
+            )
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS metric_history (
@@ -88,19 +107,20 @@ def init_db() -> None:
         )
 
         defaults = [
-            ("live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm"),
-            ("resting_hr", "Resting Heart Rate", DEFAULT_ENTITIES["resting_hr"], "bpm"),
-            ("weight", "Body Weight", DEFAULT_ENTITIES["weight"], "kg"),
-            ("body_fat", "Body Fat", DEFAULT_ENTITIES["body_fat"], "%"),
-            ("workout_toggle", "Workout Mode Toggle", DEFAULT_ENTITIES["workout_toggle"], ""),
+            ("live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
+            ("resting_hr", "Resting Heart Rate", DEFAULT_ENTITIES["resting_hr"], "bpm", 0),
+            ("weight", "Body Weight", DEFAULT_ENTITIES["weight"], "kg", 0),
+            ("body_fat", "Body Fat", DEFAULT_ENTITIES["body_fat"], "%", 0),
+            ("workout_toggle", "Workout Mode Toggle", DEFAULT_ENTITIES["workout_toggle"], "", 0),
         ]
-        for metric_key, label, entity_id, unit_hint in defaults:
+        for metric_key, label, entity_id, unit_hint, is_custom in defaults:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO entity_settings (metric_key, label, entity_id, unit_hint)
-                VALUES (?, ?, ?, ?)
+                INSERT OR IGNORE INTO entity_settings
+                    (metric_key, label, entity_id, unit_hint, is_custom)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (metric_key, label, (entity_id or "").strip(), unit_hint),
+                (metric_key, label, (entity_id or "").strip(), unit_hint, is_custom),
             )
         conn.commit()
 
@@ -159,7 +179,8 @@ def parse_int_or_none(state_val: Any) -> int | None:
 def get_configured_entities() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT metric_key, label, entity_id, unit_hint FROM entity_settings ORDER BY rowid"
+            "SELECT metric_key, label, entity_id, unit_hint, is_custom "
+            "FROM entity_settings ORDER BY is_custom ASC, rowid ASC"
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -200,6 +221,13 @@ def record_metric_point(
 
 class EntityConfigUpdate(BaseModel):
     entities: dict[str, str] = Field(default_factory=dict)
+
+
+class CustomMetricCreate(BaseModel):
+    label: str = Field(..., min_length=1, max_length=60)
+    metric_key: str = Field(default="", max_length=40)
+    entity_id: str = Field(default="", max_length=120)
+    unit_hint: str = Field(default="", max_length=20)
 
 
 class ManualMetricPoint(BaseModel):
@@ -257,23 +285,87 @@ def update_entities(payload: EntityConfigUpdate) -> list[dict[str, Any]]:
             elif clean_key:
                 label = clean_key.replace("_", " ").title()
                 conn.execute(
-                    "INSERT INTO entity_settings (metric_key, label, entity_id, unit_hint) "
-                    "VALUES (?, ?, ?, '')",
+                    "INSERT INTO entity_settings "
+                    "(metric_key, label, entity_id, unit_hint, is_custom) "
+                    "VALUES (?, ?, ?, '', 1)",
                     (clean_key, label, clean_ent),
                 )
         conn.commit()
     return get_configured_entities()
 
 
+@app.post("/api/entities/custom")
+def create_custom_metric(payload: CustomMetricCreate) -> dict[str, Any]:
+    key_source = payload.metric_key.strip() or payload.label.strip()
+    metric_key = slugify_metric_key(key_source)
+    if not metric_key:
+        raise HTTPException(status_code=400, detail="Invalid metric name or key.")
+
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT metric_key FROM entity_settings WHERE metric_key = ?",
+            (metric_key,),
+        ).fetchone()
+        if exists:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Metric key '{metric_key}' already exists.",
+            )
+        conn.execute(
+            """
+            INSERT INTO entity_settings
+                (metric_key, label, entity_id, unit_hint, is_custom)
+            VALUES (?, ?, ?, ?, 1)
+            """,
+            (
+                metric_key,
+                payload.label.strip(),
+                payload.entity_id.strip(),
+                payload.unit_hint.strip(),
+                1,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "metric_key": metric_key,
+        "label": payload.label.strip(),
+        "entity_id": payload.entity_id.strip(),
+        "unit_hint": payload.unit_hint.strip(),
+        "is_custom": 1,
+    }
+
+
+@app.delete("/api/entities/{metric_key}")
+def delete_custom_metric(metric_key: str) -> dict[str, Any]:
+    clean_key = metric_key.strip()
+    if clean_key in BUILTIN_KEYS:
+        raise HTTPException(
+            status_code=400,
+            detail="Built-in metrics cannot be deleted; clear their entity ID instead.",
+        )
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM entity_settings WHERE metric_key = ? AND is_custom = 1",
+            (clean_key,),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Custom metric not found.")
+    return {"deleted": clean_key}
+
+
 @app.get("/api/telemetry")
 def telemetry(record: bool = True) -> dict[str, Any]:
     configured = get_configured_entities()
     metrics_out: dict[str, Any] = {}
+    ordered_keys: list[str] = []
     errors: list[str] = []
 
     for cfg in configured:
         key = cfg["metric_key"]
         ent = cfg["entity_id"]
+        ordered_keys.append(key)
         if not ent:
             metrics_out[key] = {
                 "label": cfg["label"],
@@ -281,6 +373,7 @@ def telemetry(record: bool = True) -> dict[str, Any]:
                 "state": None,
                 "numeric": None,
                 "unit": cfg["unit_hint"],
+                "is_custom": bool(cfg["is_custom"]),
             }
             continue
 
@@ -298,6 +391,7 @@ def telemetry(record: bool = True) -> dict[str, Any]:
                     "active": raw_state == "on",
                     "numeric": None,
                     "unit": "",
+                    "is_custom": bool(cfg["is_custom"]),
                 }
             else:
                 metrics_out[key] = {
@@ -306,6 +400,7 @@ def telemetry(record: bool = True) -> dict[str, Any]:
                     "state": raw_state,
                     "numeric": num_val,
                     "unit": unit,
+                    "is_custom": bool(cfg["is_custom"]),
                 }
                 if record and num_val is not None:
                     record_metric_point(key, ent, num_val, str(unit))
@@ -317,6 +412,7 @@ def telemetry(record: bool = True) -> dict[str, Any]:
                 "state": "error",
                 "numeric": None,
                 "unit": cfg["unit_hint"],
+                "is_custom": bool(cfg["is_custom"]),
             }
 
     live_hr_info = metrics_out.get("live_hr", {})
@@ -328,6 +424,7 @@ def telemetry(record: bool = True) -> dict[str, Any]:
         "hr_bpm": parse_int_or_none(live_hr_info.get("state")),
         "workout_toggle_entity": toggle_info.get("entity_id", ""),
         "workout_active": bool(toggle_info.get("active", False)),
+        "ordered_keys": ordered_keys,
         "metrics": metrics_out,
         "errors": errors,
     }
@@ -467,12 +564,17 @@ def ask_coach(req: CoachRequest) -> dict[str, Any]:
         try:
             st = get_ha_state(ent)
             latest_metrics[key] = {
+                "label": cfg["label"],
                 "entity_id": ent,
                 "state": st.get("state"),
                 "unit": st.get("attributes", {}).get("unit_of_measurement") or cfg["unit_hint"],
             }
         except HTTPException:
-            latest_metrics[key] = {"entity_id": ent, "state": "unavailable"}
+            latest_metrics[key] = {
+                "label": cfg["label"],
+                "entity_id": ent,
+                "state": "unavailable",
+            }
 
     context_payload = {
         "latest_metrics": latest_metrics,
@@ -529,112 +631,232 @@ def ui() -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Health Assistant</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 16px; background: #111418; color: #eef2f6; }
+    :root {
+      --bg: #111317;
+      --surface: #1a1e25;
+      --surface-2: #12151a;
+      --border: #2c323d;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #f97316;
+      --accent-hover: #ea580c;
+      --accent-soft: rgba(249, 115, 22, 0.14);
+    }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+    }
     .container { max-width: 1200px; margin: 0 auto; }
-    h1 { margin: 0 0 16px; font-size: 1.45rem; }
-    h2 { margin: 0 0 12px; font-size: 1.05rem; color: #8ab4f8; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
-    .card { background: #1b2028; border: 1px solid #2c3440; border-radius: 10px; padding: 16px; }
-    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
-    .stat-box { background: #111418; border: 1px solid #28303d; border-radius: 8px; padding: 10px; }
-    .stat-label { font-size: 0.78rem; color: #9aa5b1; }
-    .stat-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
-    label { display: block; font-size: 0.82rem; margin-top: 8px; color: #b8c2cc; }
-    input, textarea, select, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid #384152; background: #111418; color: #eef2f6; font-size: 0.92rem; }
-    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; margin-top: 12px; }
-    button:hover { background: #1d4ed8; }
-    button.secondary { background: #2c3440; }
-    button.secondary:hover { background: #384152; }
-    .muted { color: #9aa5b1; font-size: 0.84rem; }
-    .log-item { border-bottom: 1px solid #2c3440; padding: 8px 0; font-size: 0.9rem; }
-    .coach-box { white-space: pre-wrap; background: #111418; padding: 10px; border-radius: 6px; margin-top: 10px; min-height: 60px; font-size: 0.9rem; }
-    svg.chart { width: 100%; height: 160px; background: #111418; border: 1px solid #28303d; border-radius: 8px; margin-top: 8px; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0; font-size: 1.45rem; color: var(--text); }
+    h1 span { color: var(--accent); }
+    h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
+    .tabs { display: flex; gap: 8px; }
+    .tab-btn {
+      width: auto;
+      margin-top: 0;
+      padding: 8px 16px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .stat-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .stat-label { font-size: 0.78rem; color: var(--muted); }
+    .stat-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; color: var(--text); }
+    label { display: block; font-size: 0.82rem; margin-top: 8px; color: #d1d5db; }
+    input, textarea, select, button {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 4px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.92rem;
+    }
+    input:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    button {
+      background: var(--accent);
+      color: #ffffff;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 12px;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary {
+      background: var(--accent-soft);
+      color: #fdba74;
+      border: 1px solid rgba(249, 115, 22, 0.35);
+    }
+    button.secondary:hover {
+      background: rgba(249, 115, 22, 0.24);
+    }
+    button.danger {
+      background: rgba(239, 68, 68, 0.15);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      width: auto;
+      padding: 5px 10px;
+      margin-top: 0;
+      font-size: 0.8rem;
+    }
+    .muted { color: var(--muted); font-size: 0.84rem; }
+    .log-item { border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 0.9rem; }
+    .coach-box {
+      white-space: pre-wrap;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 10px;
+      border-radius: 6px;
+      margin-top: 10px;
+      min-height: 60px;
+      font-size: 0.9rem;
+    }
+    svg.chart {
+      width: 100%;
+      height: 165px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-top: 8px;
+    }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .custom-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>Health Assistant</h1>
-
-    <div class="card" style="margin-bottom: 16px;">
-      <h2>Health &amp; Gym Dashboard</h2>
-      <div class="muted" id="sync-status">Syncing with Home Assistant...</div>
-      <div class="stats-grid" id="stats-grid"></div>
-      <div class="row-2" style="margin-top: 10px;">
-        <button type="button" onclick="refreshAll()">Refresh &amp; Record Sample</button>
-        <button type="button" class="secondary" onclick="loadCharts()">Reload Charts</button>
+    <div class="topbar">
+      <h1>Health <span>Assistant</span></h1>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
+        <button type="button" class="tab-btn" id="tab-settings" onclick="switchTab('settings')">Settings</button>
       </div>
     </div>
 
-    <div class="grid">
-      <div class="card">
-        <h2>Heart Rate Trend (Live &amp; Resting)</h2>
-        <div class="muted">Live HR (blue) &amp; Resting HR (green)</div>
-        <svg id="hr-chart" class="chart" viewBox="0 0 400 160"></svg>
-      </div>
-
-      <div class="card">
-        <h2>Body Composition Trend</h2>
-        <div class="row-2">
-          <div>
-            <label style="margin-top: 0;">Chart Metric</label>
-            <select id="comp-metric" onchange="loadCharts()">
-              <option value="weight">Body Weight</option>
-              <option value="body_fat">Body Fat %</option>
-            </select>
-          </div>
-          <div>
-            <label style="margin-top: 0;">Log Manual Value (optional)</label>
-            <div class="row-2" style="gap: 4px;">
-              <input id="manual-val" type="number" step="0.1" placeholder="e.g. 78.4" style="margin-top: 4px;" />
-              <button type="button" onclick="addManualValue()" style="margin-top: 4px;">Add</button>
-            </div>
-          </div>
+    <div id="view-dashboard" class="view active">
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>Live Metrics &amp; Stats</h2>
+        <div class="muted" id="sync-status">Syncing with Home Assistant...</div>
+        <div class="stats-grid" id="stats-grid"></div>
+        <div class="row-2" style="margin-top: 10px;">
+          <button type="button" onclick="refreshAll()">Refresh &amp; Record Sample</button>
+          <button type="button" class="secondary" onclick="loadCharts()">Reload Charts</button>
         </div>
-        <svg id="comp-chart" class="chart" viewBox="0 0 400 160"></svg>
-      </div>
-    </div>
-
-    <div class="grid">
-      <div class="card">
-        <h2>Configure Stat Entities</h2>
-        <div class="muted">Map each stat to a Home Assistant entity ID (leave blank if unused).</div>
-        <div id="entity-inputs"></div>
-        <button type="button" onclick="saveEntities()">Save Entity Mappings</button>
-        <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
       </div>
 
-      <div class="card">
-        <h2>Log Workout Session</h2>
-        <form id="workout-form">
-          <label>Workout Title</label>
-          <input id="w-title" placeholder="e.g. Garage Upper Body A" required />
-          <label>Notes / Sets &amp; Reps</label>
-          <textarea id="w-notes" rows="3" placeholder="Bench 3x8 @ 70kg, Rows 3x10, 90s rest"></textarea>
+      <div class="grid">
+        <div class="card">
+          <h2>Heart Rate Trend</h2>
+          <div class="muted">Live HR (bright orange) &amp; Resting HR (soft amber)</div>
+          <svg id="hr-chart" class="chart" viewBox="0 0 400 165"></svg>
+        </div>
+
+        <div class="card">
+          <h2>Metric Trend Chart</h2>
           <div class="row-2">
             <div>
-              <label>Peak BPM (optional)</label>
-              <input id="w-peak" type="number" placeholder="148" />
+              <label style="margin-top: 0;">Select Metric</label>
+              <select id="trend-metric" onchange="loadCharts()"></select>
             </div>
             <div>
-              <label>Avg BPM (optional)</label>
-              <input id="w-avg" type="number" placeholder="122" />
+              <label style="margin-top: 0;">Log Manual Sample</label>
+              <div class="row-2" style="gap: 4px;">
+                <input id="manual-val" type="number" step="0.1" placeholder="Value" style="margin-top: 4px;" />
+                <button type="button" onclick="addManualValue()" style="margin-top: 4px;">Add</button>
+              </div>
             </div>
           </div>
-          <label>Extra HA Entities (comma-separated, optional)</label>
-          <input id="w-extra" placeholder="sensor.treadmill_distance, sensor.google_health_sleep" />
-          <button type="submit">Save Workout</button>
-        </form>
+          <svg id="metric-chart" class="chart" viewBox="0 0 400 165"></svg>
+        </div>
       </div>
-    </div>
 
-    <div class="grid">
-      <div class="card">
-        <h2>AI Health Coach</h2>
-        <label>Ask Your Coach</label>
-        <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics and recent workouts and suggest progression or recovery adjustments."></textarea>
-        <button type="button" onclick="askCoach()">Ask Coach</button>
-        <div class="coach-box" id="coach-reply">Coach response will appear here...</div>
+      <div class="grid">
+        <div class="card">
+          <h2>Log Workout Session</h2>
+          <form id="workout-form">
+            <label>Workout Title</label>
+            <input id="w-title" placeholder="e.g. Garage Upper Body A" required />
+            <label>Notes / Sets &amp; Reps</label>
+            <textarea id="w-notes" rows="3" placeholder="Bench 3x8 @ 70kg, Rows 3x10, 90s rest"></textarea>
+            <div class="row-2">
+              <div>
+                <label>Peak BPM (optional)</label>
+                <input id="w-peak" type="number" placeholder="148" />
+              </div>
+              <div>
+                <label>Avg BPM (optional)</label>
+                <input id="w-avg" type="number" placeholder="122" />
+              </div>
+            </div>
+            <label>Extra HA Entities (comma-separated, optional)</label>
+            <input id="w-extra" placeholder="sensor.treadmill_distance, sensor.google_health_sleep" />
+            <button type="submit">Save Workout</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>AI Health Coach</h2>
+          <label>Ask Your Coach</label>
+          <textarea id="coach-prompt" rows="3" placeholder="Review my latest metrics and recent workouts and suggest progression or recovery adjustments."></textarea>
+          <button type="button" onclick="askCoach()">Ask Coach</button>
+          <div class="coach-box" id="coach-reply">Coach response will appear here...</div>
+        </div>
       </div>
 
       <div class="card">
@@ -642,17 +864,95 @@ def ui() -> str:
         <div id="workout-list" class="muted">Loading...</div>
       </div>
     </div>
+
+    <div id="view-settings" class="view">
+      <div class="grid">
+        <div class="card">
+          <h2>Entity Assignments</h2>
+          <div class="muted">Link built-in and custom metrics to Home Assistant entity IDs.</div>
+          <div id="entity-inputs"></div>
+          <button type="button" onclick="saveEntities()">Save Entity Mappings</button>
+          <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
+        </div>
+
+        <div class="card">
+          <h2>Add Custom Metric</h2>
+          <div class="muted">Create a new stat (such as VO2 Max, Sleep Score, or Rower Watts) and link it to an entity.</div>
+          <form id="custom-metric-form">
+            <label>Metric Label</label>
+            <input id="cm-label" placeholder="e.g. Sleep Score or Rower Watts" required />
+            <div class="row-2">
+              <div>
+                <label>Metric Key (optional)</label>
+                <input id="cm-key" placeholder="auto-generated" />
+              </div>
+              <div>
+                <label>Unit (optional)</label>
+                <input id="cm-unit" placeholder="e.g. W, pts, kcal" />
+              </div>
+            </div>
+            <label>Home Assistant Entity ID</label>
+            <input id="cm-entity" placeholder="e.g. sensor.sleep_score" />
+            <button type="submit">Add Custom Metric</button>
+          </form>
+          <div class="muted" id="custom-metric-msg" style="margin-top: 6px;"></div>
+          <div id="custom-metrics-list" style="margin-top: 12px;"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script>
     let conversationId = null;
+    let configuredEntities = [];
+
+    function switchTab(tabName) {
+      const isDash = tabName === "dashboard";
+      document.getElementById("view-dashboard").classList.toggle("active", isDash);
+      document.getElementById("view-settings").classList.toggle("active", !isDash);
+      document.getElementById("tab-dashboard").classList.toggle("active", isDash);
+      document.getElementById("tab-settings").classList.toggle("active", !isDash);
+    }
+
+    function populateTrendSelect(entities) {
+      const sel = document.getElementById("trend-metric");
+      const prevVal = sel.value;
+      const chartable = entities.filter(e => e.metric_key !== "workout_toggle");
+      sel.innerHTML = chartable.map(e =>
+        `<option value="${e.metric_key}">${e.label}${e.unit_hint ? " (" + e.unit_hint + ")" : ""}</option>`
+      ).join("");
+      if (prevVal && chartable.some(e => e.metric_key === prevVal)) {
+        sel.value = prevVal;
+      } else if (chartable.some(e => e.metric_key === "weight")) {
+        sel.value = "weight";
+      }
+    }
 
     function renderEntityForm(entities) {
+      configuredEntities = entities;
       const wrap = document.getElementById("entity-inputs");
       wrap.innerHTML = entities.map(e => `
         <label>${e.label} (${e.metric_key}${e.unit_hint ? ", " + e.unit_hint : ""})</label>
         <input data-metric-key="${e.metric_key}" value="${e.entity_id || ""}" placeholder="e.g. sensor.resting_heart_rate" />
       `).join("");
+
+      const customList = document.getElementById("custom-metrics-list");
+      const customs = entities.filter(e => e.is_custom);
+      if (!customs.length) {
+        customList.innerHTML = `<div class="muted">No custom metrics added yet.</div>`;
+      } else {
+        customList.innerHTML = customs.map(c => `
+          <div class="custom-row">
+            <div>
+              <strong>${c.label}</strong> <span class="muted">(${c.metric_key})</span><br/>
+              <span class="muted">${c.entity_id || "No entity set"} ${c.unit_hint ? "• " + c.unit_hint : ""}</span>
+            </div>
+            <button type="button" class="danger" onclick="deleteCustomMetric('${c.metric_key}')">Remove</button>
+          </div>
+        `).join("");
+      }
+
+      populateTrendSelect(entities);
     }
 
     async function loadEntities() {
@@ -674,6 +974,8 @@ def ui() -> str:
       });
       const msg = document.getElementById("entity-save-msg");
       if (res.ok) {
+        const updated = await res.json();
+        renderEntityForm(updated);
         msg.textContent = "Saved entity mappings.";
         await refreshAll();
       } else {
@@ -681,10 +983,48 @@ def ui() -> str:
       }
     }
 
-    function renderStatsGrid(metrics) {
+    document.getElementById("custom-metric-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById("custom-metric-msg");
+      const body = {
+        label: document.getElementById("cm-label").value.trim(),
+        metric_key: document.getElementById("cm-key").value.trim(),
+        unit_hint: document.getElementById("cm-unit").value.trim(),
+        entity_id: document.getElementById("cm-entity").value.trim(),
+      };
+      const res = await fetch("api/entities/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById("cm-label").value = "";
+        document.getElementById("cm-key").value = "";
+        document.getElementById("cm-unit").value = "";
+        document.getElementById("cm-entity").value = "";
+        msg.textContent = `Added custom metric '${data.label}'.`;
+        await loadEntities();
+        await refreshAll();
+      } else {
+        msg.textContent = data.detail || "Could not add custom metric.";
+      }
+    });
+
+    async function deleteCustomMetric(metricKey) {
+      const res = await fetch(`api/entities/${encodeURIComponent(metricKey)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        await loadEntities();
+        await refreshAll();
+      }
+    }
+
+    function renderStatsGrid(metrics, orderedKeys) {
       const grid = document.getElementById("stats-grid");
-      const order = ["live_hr", "resting_hr", "weight", "body_fat", "workout_toggle"];
-      grid.innerHTML = order.map(key => {
+      const keys = (orderedKeys && orderedKeys.length) ? orderedKeys : Object.keys(metrics);
+      grid.innerHTML = keys.map(key => {
         const m = metrics[key] || { label: key, state: "--", entity_id: "", unit: "" };
         let displayVal = m.state ?? "--";
         if (key === "workout_toggle") {
@@ -703,10 +1043,12 @@ def ui() -> str:
     }
 
     function drawLineSeries(svg, pointsList) {
-      const w = 400, h = 160, padL = 36, padR = 12, padT = 14, padB = 22;
-      const allVals = pointsList.flatMap(p => p.points.map(pt => Number(pt.value))).filter(v => !Number.isNaN(v));
+      const w = 400, h = 165, padL = 38, padR = 12, padT = 14, padB = 22;
+      const allVals = pointsList
+        .flatMap(p => p.points.map(pt => Number(pt.value)))
+        .filter(v => !Number.isNaN(v));
       if (!allVals.length) {
-        svg.innerHTML = `<text x="200" y="84" text-anchor="middle" fill="#9aa5b1" font-size="13">No recorded data points yet</text>`;
+        svg.innerHTML = `<text x="200" y="86" text-anchor="middle" fill="#9ca3af" font-size="13">No recorded data points yet</text>`;
         return;
       }
       let minV = Math.min(...allVals);
@@ -719,17 +1061,17 @@ def ui() -> str:
       const xPos = (idx, total) => total <= 1 ? padL + plotW / 2 : padL + (idx / (total - 1)) * plotW;
       const yPos = (val) => padT + (1 - (val - minV) / (maxV - minV)) * plotH;
 
-      let parts = [
-        `<line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#2c3440" />`,
-        `<text x="${padL - 6}" y="${padT + 6}" text-anchor="end" fill="#9aa5b1" font-size="10">${maxV.toFixed(1)}</text>`,
-        `<text x="${padL - 6}" y="${padT + plotH}" text-anchor="end" fill="#9aa5b1" font-size="10">${minV.toFixed(1)}</text>`,
+      const parts = [
+        `<line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#2c323d" />`,
+        `<text x="${padL - 6}" y="${padT + 6}" text-anchor="end" fill="#9ca3af" font-size="10">${maxV.toFixed(1)}</text>`,
+        `<text x="${padL - 6}" y="${padT + plotH}" text-anchor="end" fill="#9ca3af" font-size="10">${minV.toFixed(1)}</text>`,
       ];
 
       for (const series of pointsList) {
         const pts = series.points;
         if (!pts.length) continue;
         const coords = pts.map((pt, i) => `${xPos(i, pts.length).toFixed(1)},${yPos(Number(pt.value)).toFixed(1)}`);
-        parts.push(`<polyline fill="none" stroke="${series.color}" stroke-width="2.2" points="${coords.join(" ")}" />`);
+        parts.push(`<polyline fill="none" stroke="${series.color}" stroke-width="2.3" points="${coords.join(" ")}" />`);
         for (const c of coords) {
           const [cx, cy] = c.split(",");
           parts.push(`<circle cx="${cx}" cy="${cy}" r="2.8" fill="${series.color}" />`);
@@ -745,22 +1087,23 @@ def ui() -> str:
       ]);
       const [livePts, restPts] = await Promise.all([liveRes.json(), restRes.json()]);
       drawLineSeries(document.getElementById("hr-chart"), [
-        { points: livePts, color: "#60a5fa" },
-        { points: restPts, color: "#34d399" },
+        { points: livePts, color: "#f97316" },
+        { points: restPts, color: "#fdba74" },
       ]);
 
-      const compKey = document.getElementById("comp-metric").value;
-      const compRes = await fetch(`api/history/${compKey}?limit=40`);
-      const compPts = await compRes.json();
-      drawLineSeries(document.getElementById("comp-chart"), [
-        { points: compPts, color: "#fBBF24" },
+      const metricKey = document.getElementById("trend-metric").value || "weight";
+      const mRes = await fetch(`api/history/${encodeURIComponent(metricKey)}?limit=40`);
+      const mPts = await mRes.json();
+      drawLineSeries(document.getElementById("metric-chart"), [
+        { points: mPts, color: "#f97316" },
       ]);
     }
 
     async function addManualValue() {
-      const metricKey = document.getElementById("comp-metric").value;
-      const val = Number(document.getElementById("manual-val").value);
-      if (Number.isNaN(val) || document.getElementById("manual-val").value === "") return;
+      const metricKey = document.getElementById("trend-metric").value || "weight";
+      const raw = document.getElementById("manual-val").value;
+      const val = Number(raw);
+      if (raw === "" || Number.isNaN(val)) return;
       await fetch("api/history/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -775,7 +1118,7 @@ def ui() -> str:
       try {
         const res = await fetch("api/telemetry?record=true");
         const data = await res.json();
-        renderStatsGrid(data.metrics || {});
+        renderStatsGrid(data.metrics || {}, data.ordered_keys || []);
         statusEl.textContent = data.errors?.length
           ? `Last sync: ${new Date().toLocaleTimeString()} (some entities unavailable)`
           : `Last sync: ${new Date().toLocaleTimeString()}`;
