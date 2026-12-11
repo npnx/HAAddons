@@ -3,7 +3,7 @@ import json
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -178,7 +178,6 @@ def init_db() -> None:
                 )
             conn.execute("DROP TABLE entity_settings_old")
 
-        # Remove legacy workout_toggle rows if present
         conn.execute("DELETE FROM entity_settings WHERE metric_key = 'workout_toggle'")
 
         conn.execute(
@@ -464,8 +463,31 @@ def call_ha_service(domain: str, service: str, service_data: dict[str, Any]) -> 
         ) from exc
 
 
+def push_event_to_ha_calendar(ha_calendar_entity: str, title: str, start_date: str, notes: str = "") -> None:
+    if not HA_TOKEN or not ha_calendar_entity or not start_date:
+        return
+    try:
+        d_obj = date.fromisoformat(start_date[:10])
+        end_date = (d_obj + timedelta(days=1)).isoformat()
+    except ValueError:
+        end_date = start_date[:10]
+    try:
+        call_ha_service(
+            "calendar",
+            "create_event",
+            {
+                "entity_id": ha_calendar_entity,
+                "summary": f"Workout: {title}",
+                "description": notes or "Scheduled via Health Assistant",
+                "start_date": start_date[:10],
+                "end_date": end_date,
+            },
+        )
+    except HTTPException:
+        pass
+
+
 def publish_ha_calendar_state(user: dict[str, Any], events_for_user: list[dict[str, Any]]) -> None:
-    """Publishes a Home Assistant sensor/calendar mirror entity so HA automations & dashboards can use it."""
     if not HA_TOKEN:
         return
     slug_user = re.sub(r"[^a-z0-9_]+", "_", (user.get("ha_user_id") or "default").lower()).strip("_") or "default"
@@ -1015,6 +1037,56 @@ def _collect_calendar_items(conn: sqlite3.Connection, uid: str) -> list[dict[str
     return items
 
 
+def _schedule_workout_internal(
+    user: dict[str, Any],
+    scheduled_date: str,
+    title: str,
+    template_id: int | None = None,
+    notes: str = "",
+) -> dict[str, Any]:
+    uid = user["ha_user_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sched_date = scheduled_date.strip()[:10]
+    clean_title = title.strip()
+
+    with get_conn() as conn:
+        if template_id and not clean_title:
+            tpl = conn.execute(
+                "SELECT name FROM workout_templates WHERE id = ? AND ha_user_id = ?",
+                (template_id, uid),
+            ).fetchone()
+            if tpl:
+                clean_title = tpl["name"]
+        cur = conn.execute(
+            """
+            INSERT INTO scheduled_workouts
+                (ha_user_id, scheduled_date, title, template_id, notes, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'planned', ?)
+            """,
+            (uid, sched_date, clean_title, template_id, notes.strip(), now_iso),
+        )
+        conn.commit()
+        ev_id = cur.lastrowid
+        events = _collect_calendar_items(conn, uid)
+
+    publish_ha_calendar_state(user, events)
+    ha_cal_ent = os.environ.get("HA_CALENDAR_ENTITY", "").strip()
+    if ha_cal_ent:
+        push_event_to_ha_calendar(ha_cal_ent, clean_title, sched_date, notes.strip())
+    fire_ha_event(
+        "health_assistant_workout_scheduled",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "event_id": ev_id,
+            "title": clean_title,
+            "scheduled_date": sched_date,
+            "template_id": template_id,
+        },
+    )
+    return {"id": ev_id, "scheduled_date": sched_date, "title": clean_title, "template_id": template_id, "status": "planned"}
+
+
 @app.get("/api/calendar")
 def get_calendar_events(
     x_remote_user_id: str | None = Header(default=None),
@@ -1041,47 +1113,13 @@ def add_calendar_event(
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
-    uid = user["ha_user_id"]
-    now_iso = datetime.now(timezone.utc).isoformat()
-    sched_date = payload.scheduled_date.strip()[:10]
-    title = payload.title.strip()
-
-    with get_conn() as conn:
-        if payload.template_id and not title:
-            tpl = conn.execute(
-                "SELECT name FROM workout_templates WHERE id = ? AND ha_user_id = ?",
-                (payload.template_id, uid),
-            ).fetchone()
-            if tpl:
-                title = tpl["name"]
-        cur = conn.execute(
-            """
-            INSERT INTO scheduled_workouts
-                (ha_user_id, scheduled_date, title, template_id, notes, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'planned', ?)
-            """,
-            (uid, sched_date, title, payload.template_id, payload.notes.strip(), now_iso),
-        )
-        conn.commit()
-        ev_id = cur.lastrowid
-        events = _collect_calendar_items(conn, uid)
-
-    publish_ha_calendar_state(user, events)
-    ha_cal_ent = os.environ.get("HA_CALENDAR_ENTITY", "").strip()
-    if ha_cal_ent:
-        push_event_to_ha_calendar(ha_cal_ent, title, sched_date, payload.notes.strip())
-    fire_ha_event(
-        "health_assistant_workout_scheduled",
-        {
-            "user_id": uid,
-            "user_name": user["display_name"],
-            "event_id": ev_id,
-            "title": title,
-            "scheduled_date": sched_date,
-            "template_id": payload.template_id,
-        },
+    return _schedule_workout_internal(
+        user,
+        payload.scheduled_date,
+        payload.title,
+        payload.template_id,
+        payload.notes,
     )
-    return {"id": ev_id, "scheduled_date": sched_date, "title": title, "status": "planned"}
 
 
 @app.delete("/api/calendar/{ev_id}")
@@ -1104,6 +1142,99 @@ def delete_calendar_event(
         events = _collect_calendar_items(conn, uid)
     publish_ha_calendar_state(user, events)
     return {"deleted": ev_id}
+
+
+# ---------------- Recovery Summary (Recently Trained Muscles) ----------------
+
+@app.get("/api/recovery")
+def get_recovery_summary(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Computes recently trained muscles over the last 72h / 7d for the dashboard recovery map."""
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_dt = datetime.now(timezone.utc)
+    cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
+
+    with get_conn() as conn:
+        lib_rows = conn.execute("SELECT name, muscle_group, secondary_muscles FROM exercise_library").fetchall()
+        lib_lookup: dict[str, dict[str, Any]] = {}
+        for lr in lib_rows:
+            try:
+                secs = json.loads(lr["secondary_muscles"] or "[]")
+            except json.JSONDecodeError:
+                secs = []
+            lib_lookup[lr["name"].lower()] = {
+                "primary": lr["muscle_group"],
+                "secondary": secs,
+            }
+
+        recent_rows = conn.execute(
+            """
+            SELECT ws.exercise_name, ws.logged_at, w.scheduled_date, w.created_at
+            FROM workout_sets ws
+            JOIN workouts w ON ws.workout_id = w.id
+            WHERE w.ha_user_id = ? AND ws.completed = 1 AND w.created_at >= ?
+            ORDER BY w.created_at DESC
+            """,
+            (uid, cutoff_7d),
+        ).fetchall()
+
+        last_workout_row = conn.execute(
+            "SELECT title, scheduled_date, created_at FROM workouts WHERE ha_user_id = ? ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+
+    fatigued_primary: set[str] = set()   # Trained within last 48 hours
+    recovering_muscles: set[str] = set() # Trained 48h - 7d ago, or secondary within 48h
+    muscle_last_trained: dict[str, str] = {}
+
+    for r in recent_rows:
+        ex_name = (r["exercise_name"] or "").strip()
+        ts_str = r["logged_at"] or r["created_at"]
+        try:
+            dt = datetime.fromisoformat(ts_str)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            hours_ago = (now_dt - dt).total_seconds() / 3600.0
+        except ValueError:
+            hours_ago = 24.0
+
+        info = lib_lookup.get(ex_name.lower())
+        prim_raw = info["primary"] if info else ex_name
+        sec_raw_list = info["secondary"] if info else []
+
+        date_short = (r["scheduled_date"] or str(ts_str)[:10])
+        if prim_raw:
+            muscle_last_trained.setdefault(prim_raw, date_short)
+            if hours_ago <= 48:
+                fatigued_primary.add(prim_raw)
+            else:
+                recovering_muscles.add(prim_raw)
+
+        for sm in sec_raw_list:
+            muscle_last_trained.setdefault(sm, date_short)
+            recovering_muscles.add(sm)
+
+    recovering_only = sorted(recovering_muscles - fatigued_primary)
+    days_since_last: int | None = None
+    if last_workout_row:
+        d_raw = last_workout_row["scheduled_date"] or str(last_workout_row["created_at"])[:10]
+        try:
+            last_d = date.fromisoformat(d_raw[:10])
+            days_since_last = max(0, (now_dt.date() - last_d).days)
+        except ValueError:
+            days_since_last = 0
+
+    return {
+        "fatigued_muscles": sorted(fatigued_primary),
+        "recovering_muscles": recovering_only,
+        "muscle_last_trained": muscle_last_trained,
+        "days_since_last_workout": days_since_last,
+        "last_workout_title": last_workout_row["title"] if last_workout_row else None,
+    }
 
 
 # ---------------- Home Assistant Events & Services ----------------
@@ -1980,7 +2111,7 @@ def create_workout(
     }
 
 
-# ---------------- AI Health Coach & AI Plan Builder ----------------
+# ---------------- AI Health Coach (Chat + In-App Actions) ----------------
 
 def build_coach_context(user: dict[str, Any], include_recent_workouts: int = 5) -> dict[str, Any]:
     uid = user["ha_user_id"]
@@ -2003,6 +2134,21 @@ def build_coach_context(user: dict[str, Any], include_recent_workouts: int = 5) 
                     ).fetchall()
                 ]
                 recent_workouts.append(w)
+
+        templates = [
+            {"id": r["id"], "name": r["name"], "split_tag": r["split_tag"]}
+            for r in conn.execute(
+                "SELECT id, name, split_tag FROM workout_templates WHERE ha_user_id = ? ORDER BY id DESC LIMIT 20",
+                (uid,),
+            ).fetchall()
+        ]
+        upcoming = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, scheduled_date, title, template_id, status FROM scheduled_workouts WHERE ha_user_id = ? ORDER BY scheduled_date ASC LIMIT 20",
+                (uid,),
+            ).fetchall()
+        ]
 
         today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         food_today = dict(
@@ -2051,6 +2197,7 @@ def build_coach_context(user: dict[str, Any], include_recent_workouts: int = 5) 
             latest_metrics[key] = {"label": cfg["label"], "state": "unavailable"}
 
     return {
+        "today_date": today_prefix,
         "user_profile": {
             "name": user.get("display_name"),
             "gender": user.get("gender"),
@@ -2060,6 +2207,8 @@ def build_coach_context(user: dict[str, Any], include_recent_workouts: int = 5) 
             "goal": user.get("goal"),
         },
         "latest_metrics": latest_metrics,
+        "saved_templates": templates,
+        "scheduled_workouts": upcoming,
         "recent_workouts": recent_workouts,
         "nutrition_today": food_today,
         "available_equipment": equipment,
@@ -2097,6 +2246,35 @@ def call_ha_conversation(text: str, conversation_id: str | None = None) -> dict[
         ) from exc
 
 
+def _normalize_exercise_items(raw_exercises: list[dict[str, Any]]) -> list[TemplateExerciseItem]:
+    with get_conn() as conn:
+        lib_map = {
+            r["name"].lower(): dict(r)
+            for r in conn.execute("SELECT * FROM exercise_library").fetchall()
+        }
+    items: list[TemplateExerciseItem] = []
+    for idx, ex in enumerate(raw_exercises):
+        ex_name = str(ex.get("exercise_name") or "").strip()
+        if not ex_name:
+            continue
+        matched = lib_map.get(ex_name.lower())
+        items.append(
+            TemplateExerciseItem(
+                sort_order=idx,
+                superset_group=str(ex.get("superset_group") or "").strip(),
+                exercise_id=matched["id"] if matched else None,
+                exercise_name=matched["name"] if matched else ex_name,
+                sets_count=max(1, min(20, int(ex.get("sets_count") or 3))),
+                target_reps=max(1, min(100, int(ex.get("target_reps") or 10))),
+                target_weight=max(0.0, float(ex.get("target_weight") or 0.0)),
+                set_type=str(ex.get("set_type") or "Working").strip(),
+                rest_sec=max(0, min(600, int(ex.get("rest_sec") or 90))),
+                notes=str(ex.get("notes") or "").strip(),
+            )
+        )
+    return items
+
+
 @app.post("/api/coach")
 def ask_coach(
     req: CoachRequest,
@@ -2104,24 +2282,196 @@ def ask_coach(
     x_remote_user_name: str | None = Header(default=None),
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    """Chat with the AI Coach and execute structured in-app actions (create program & schedule on calendar, start live workout, log food)."""
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
     context_payload = build_coach_context(user, req.include_recent_workouts)
+
+    action_spec = {
+        "reply": "Conversational response to the user explaining what you did or answering their question.",
+        "action": {
+            "type": "none | create_program | start_workout | log_food",
+            "program": {
+                "workouts": [
+                    {
+                        "name": "Push Day A",
+                        "split_tag": "Push",
+                        "scheduled_date": "YYYY-MM-DD",
+                        "notes": "",
+                        "exercises": [
+                            {
+                                "exercise_name": "Barbell Bench Press",
+                                "sets_count": 4,
+                                "target_reps": 8,
+                                "target_weight": 60,
+                                "set_type": "Working",
+                                "rest_sec": 120,
+                            }
+                        ],
+                    }
+                ]
+            },
+            "start_workout": {
+                "template_id": None,
+                "title": "Workout Title",
+                "exercises": [],
+            },
+            "food": {
+                "food_name": "Chicken & Rice",
+                "meal_type": "Lunch",
+                "calories": 550,
+                "protein_g": 45,
+                "carbs_g": 60,
+                "fat_g": 12,
+            },
+        },
+    }
+
     prompt_text = (
-        "You are a concise, practical strength, nutrition, and health coach. "
-        f"Context (user profile, metrics, workouts, food, equipment/plates, exercise library): {json.dumps(context_payload)}\n\n"
-        f"User question/request: {req.prompt}"
+        "You are an intelligent in-app strength, nutrition, and health coach. "
+        "You can answer questions AND execute actions inside the app. "
+        "Return ONLY valid JSON (no markdown fences) matching this schema:\n"
+        f"{json.dumps(action_spec)}\n\n"
+        "Rules for 'action.type':\n"
+        "- If the user asks to create/produce a workout plan or multi-day training program, set action.type='create_program', "
+        "populate action.program.workouts with 1 or more workouts using their available_equipment, available_plates, and exercise_library, "
+        "and assign realistic 'scheduled_date' values starting from today_date.\n"
+        "- If the user asks to start a workout right now (either an existing template from saved_templates/scheduled_workouts or a new session), "
+        "set action.type='start_workout' and provide either 'template_id' (if matching saved_templates) or 'title' + 'exercises'.\n"
+        "- If the user asks to log food/a meal, set action.type='log_food' and fill 'food'.\n"
+        "- Otherwise set action.type='none' and answer clearly in 'reply'.\n\n"
+        f"Current App Context: {json.dumps(context_payload)}\n\n"
+        f"User message: {req.prompt}"
     )
+
     data = call_ha_conversation(prompt_text, req.conversation_id)
     speech = (
         data.get("response", {})
         .get("speech", {})
         .get("plain", {})
         .get("speech")
+        or ""
     )
+    conv_id = data.get("conversation_id")
+
+    executed_actions: list[dict[str, Any]] = []
+    reply_text = speech
+
+    try:
+        parsed = extract_json_object(speech)
+        if isinstance(parsed, dict):
+            reply_text = str(parsed.get("reply") or speech).strip()
+            act = parsed.get("action") or {}
+            act_type = str(act.get("type") or "none").strip().lower()
+
+            if act_type == "create_program":
+                prog = act.get("program") or {}
+                w_list = prog.get("workouts") or []
+                created_summary: list[dict[str, Any]] = []
+                base_date = datetime.now(timezone.utc).date()
+
+                for idx, w_item in enumerate(w_list):
+                    ex_items = _normalize_exercise_items(w_item.get("exercises") or [])
+                    if not ex_items:
+                        continue
+                    w_name = str(w_item.get("name") or f"AI Workout {idx + 1}").strip()
+                    tpl_payload = WorkoutTemplateCreate(
+                        name=w_name,
+                        split_tag=str(w_item.get("split_tag") or "AI Program").strip(),
+                        notes=str(w_item.get("notes") or "").strip(),
+                        created_by="ai_coach",
+                        exercises=ex_items,
+                    )
+                    saved_tpl = _save_template_for_user(uid, tpl_payload)
+                    sched_d = str(w_item.get("scheduled_date") or "").strip()[:10]
+                    if not sched_d:
+                        sched_d = (base_date + timedelta(days=idx * 2)).isoformat()
+                    sched_ev = _schedule_workout_internal(
+                        user,
+                        sched_d,
+                        saved_tpl["name"],
+                        saved_tpl["id"],
+                        saved_tpl.get("notes") or "Scheduled by AI Coach",
+                    )
+                    created_summary.append({
+                        "template_id": saved_tpl["id"],
+                        "name": saved_tpl["name"],
+                        "scheduled_date": sched_ev["scheduled_date"],
+                    })
+
+                if created_summary:
+                    executed_actions.append({
+                        "type": "program_created",
+                        "workouts": created_summary,
+                    })
+
+            elif act_type == "start_workout":
+                sw = act.get("start_workout") or {}
+                tpl_id = sw.get("template_id")
+                if tpl_id is not None:
+                    executed_actions.append({
+                        "type": "start_workout",
+                        "template_id": int(tpl_id),
+                    })
+                else:
+                    ex_items = _normalize_exercise_items(sw.get("exercises") or [])
+                    title = str(sw.get("title") or "AI Coach Live Workout").strip()
+                    if ex_items:
+                        tpl_payload = WorkoutTemplateCreate(
+                            name=title,
+                            split_tag="Live Session",
+                            notes="Started by AI Coach",
+                            created_by="ai_coach",
+                            exercises=ex_items,
+                        )
+                        saved_tpl = _save_template_for_user(uid, tpl_payload)
+                        executed_actions.append({
+                            "type": "start_workout",
+                            "template_id": saved_tpl["id"],
+                        })
+                    else:
+                        # Fallback: pick today's scheduled template or most recent template
+                        with get_conn() as conn:
+                            today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                            row = conn.execute(
+                                "SELECT template_id FROM scheduled_workouts WHERE ha_user_id = ? AND scheduled_date = ? AND template_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                                (uid, today_str),
+                            ).fetchone()
+                            if not row:
+                                row = conn.execute(
+                                    "SELECT id AS template_id FROM workout_templates WHERE ha_user_id = ? ORDER BY id DESC LIMIT 1",
+                                    (uid,),
+                                ).fetchone()
+                        if row and row["template_id"]:
+                            executed_actions.append({
+                                "type": "start_workout",
+                                "template_id": int(row["template_id"]),
+                            })
+
+            elif act_type == "log_food":
+                fd = act.get("food") or {}
+                fname = str(fd.get("food_name") or "").strip()
+                if fname:
+                    food_payload = FoodLogCreate(
+                        food_name=fname,
+                        meal_type=str(fd.get("meal_type") or "Meal").strip(),
+                        calories=float(fd.get("calories") or 0),
+                        protein_g=float(fd.get("protein_g") or 0),
+                        carbs_g=float(fd.get("carbs_g") or 0),
+                        fat_g=float(fd.get("fat_g") or 0),
+                    )
+                    create_food(food_payload, x_remote_user_id=x_remote_user_id, x_remote_user_name=x_remote_user_name, x_remote_user_display_name=x_remote_user_display_name)
+                    executed_actions.append({"type": "food_logged", "food_name": fname})
+
+    except Exception:
+        # If the agent returned plain conversational prose instead of JSON, return it cleanly
+        reply_text = speech
+
     return {
-        "reply": speech or json.dumps(data),
-        "conversation_id": data.get("conversation_id"),
+        "reply": reply_text,
+        "conversation_id": conv_id,
         "agent_id": CONVERSATION_AGENT,
+        "actions": executed_actions,
     }
 
 
@@ -2183,33 +2533,7 @@ def coach_generate_plan(
             detail="AI coach plan did not include any exercises.",
         )
 
-    with get_conn() as conn:
-        lib_map = {
-            r["name"].lower(): dict(r)
-            for r in conn.execute("SELECT * FROM exercise_library").fetchall()
-        }
-
-    items: list[TemplateExerciseItem] = []
-    for idx, ex in enumerate(raw_exercises):
-        ex_name = str(ex.get("exercise_name") or "").strip()
-        if not ex_name:
-            continue
-        matched = lib_map.get(ex_name.lower())
-        items.append(
-            TemplateExerciseItem(
-                sort_order=idx,
-                superset_group=str(ex.get("superset_group") or "").strip(),
-                exercise_id=matched["id"] if matched else None,
-                exercise_name=matched["name"] if matched else ex_name,
-                sets_count=max(1, min(20, int(ex.get("sets_count") or 3))),
-                target_reps=max(1, min(100, int(ex.get("target_reps") or 10))),
-                target_weight=max(0.0, float(ex.get("target_weight") or 0.0)),
-                set_type=str(ex.get("set_type") or "Working").strip(),
-                rest_sec=max(0, min(600, int(ex.get("rest_sec") or 90))),
-                notes=str(ex.get("notes") or "").strip(),
-            )
-        )
-
+    items = _normalize_exercise_items(raw_exercises)
     tpl_payload = WorkoutTemplateCreate(
         name=str(plan_json.get("name") or "AI Coach Workout Plan").strip(),
         split_tag=str(plan_json.get("split_tag") or req.split_tag).strip(),
@@ -2546,7 +2870,7 @@ def ui() -> str:
     }
     .body-svg {
       width: 100%;
-      max-width: 320px;
+      max-width: 310px;
       height: auto;
     }
     .bp-grid-line { stroke: var(--grid-line); stroke-width: 0.7; }
@@ -2580,7 +2904,7 @@ def ui() -> str:
     .cal-day.selected { background: var(--accent-soft); border-color: var(--accent); }
     .cal-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-top: 2px; }
 
-    /* Coach FAB & Drawer */
+    /* Chat-Style Coach FAB & Drawer */
     .coach-fab {
       position: fixed;
       right: 22px;
@@ -2604,7 +2928,8 @@ def ui() -> str:
       position: fixed;
       right: 22px;
       bottom: 78px;
-      width: min(370px, calc(100vw - 32px));
+      width: min(390px, calc(100vw - 32px));
+      height: 460px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
@@ -2612,18 +2937,70 @@ def ui() -> str:
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
       z-index: 65;
       display: none;
+      flex-direction: column;
     }
-    .coach-panel.open { display: block; }
-    .coach-reply-box {
-      white-space: pre-wrap;
+    .coach-panel.open { display: flex; }
+    .coach-messages {
+      flex: 1;
+      overflow-y: auto;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 10px;
-      margin-top: 10px;
-      max-height: 220px;
-      overflow-y: auto;
+      margin: 10px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .chat-bubble {
+      max-width: 86%;
+      padding: 8px 11px;
+      border-radius: 10px;
       font-size: 0.86rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .chat-bubble.user {
+      align-self: flex-end;
+      background: var(--accent);
+      color: #ffffff;
+      border-bottom-right-radius: 3px;
+    }
+    .chat-bubble.assistant {
+      align-self: flex-start;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 3px;
+    }
+    .chat-action-pill {
+      margin-top: 5px;
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(249, 115, 22, 0.35);
+    }
+    .coach-input-row {
+      display: flex;
+      gap: 6px;
+      align-items: flex-end;
+    }
+    .coach-input-row textarea {
+      margin-top: 0;
+      resize: none;
+      min-height: 40px;
+      max-height: 90px;
+      flex: 1;
+    }
+    .coach-input-row button {
+      width: auto;
+      margin-top: 0;
+      padding: 10px 14px;
     }
     code.inline { background: var(--surface-2); border: 1px solid var(--border); padding: 2px 6px; border-radius: 5px; font-size: 0.8rem; color: var(--accent); }
   </style>
@@ -2663,25 +3040,19 @@ def ui() -> str:
 
       <div class="grid">
         <div class="card">
-          <h2>Heart Rate Trend</h2>
-          <div class="muted">Live HR (orange) &amp; Resting HR (amber)</div>
-          <svg id="hr-chart" class="chart" viewBox="0 0 420 180"></svg>
-        </div>
-
-        <div class="card">
-          <h2>Metric Trend</h2>
-          <div class="row-2">
-            <select id="trend-metric" onchange="loadCharts()"></select>
-            <div class="row-2" style="gap: 4px;">
-              <input id="manual-val" type="number" step="0.1" placeholder="Log value" style="margin-top: 4px;" />
-              <button type="button" onclick="addManualValue()" style="margin-top: 4px;">Add</button>
+          <h2>Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
+          <div class="muted" id="recovery-meta" style="margin-bottom: 8px;">Loading recovery status...</div>
+          <div class="body-map-box">
+            <div id="dash-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
+            <div class="legend-row">
+              <span><i class="dot" style="background: #f97316;"></i>Trained &lt;48h (Fatigued)</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Recovering (2–7d)</span>
+              <span><i class="dot" style="background: var(--muscle-base);"></i>Fresh</span>
             </div>
           </div>
-          <svg id="metric-chart" class="chart" viewBox="0 0 420 180"></svg>
+          <div id="dash-recovery-summary" class="muted" style="margin-top: 8px; text-align: center;"></div>
         </div>
-      </div>
 
-      <div class="grid">
         <div class="card">
           <h2>Workout Calendar</h2>
           <div class="muted" id="ha-cal-entity-label" style="margin-bottom: 8px;">HA Calendar Entity: syncing...</div>
@@ -2710,11 +3081,31 @@ def ui() -> str:
           </form>
           <div id="sched-day-events" style="margin-top: 10px;"></div>
         </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Heart Rate Trend</h2>
+          <div class="muted">Live HR (orange) &amp; Resting HR (amber)</div>
+          <svg id="hr-chart" class="chart" viewBox="0 0 420 180"></svg>
+        </div>
 
         <div class="card">
-          <h2>Recent Completed Workouts</h2>
-          <div id="workout-list" class="muted">Loading...</div>
+          <h2>Metric Trend</h2>
+          <div class="row-2">
+            <select id="trend-metric" onchange="loadCharts()"></select>
+            <div class="row-2" style="gap: 4px;">
+              <input id="manual-val" type="number" step="0.1" placeholder="Log value" style="margin-top: 4px;" />
+              <button type="button" onclick="addManualValue()" style="margin-top: 4px;">Add</button>
+            </div>
+          </div>
+          <svg id="metric-chart" class="chart" viewBox="0 0 420 180"></svg>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Completed Workouts</h2>
+        <div id="workout-list" class="muted">Loading...</div>
       </div>
     </div>
 
@@ -3236,15 +3627,22 @@ def ui() -> str:
     </div>
   </div>
 
-  <!-- Floating AI Health Coach Panel & FAB -->
+  <!-- Chat-Style Floating AI Health Coach Panel & FAB -->
   <div class="coach-panel" id="coach-panel">
     <div style="display: flex; justify-content: space-between; align-items: center;">
       <h2 style="margin: 0;">AI Health Coach</h2>
-      <button type="button" class="small secondary" onclick="toggleCoachPanel(false)">✕</button>
+      <div style="display: flex; gap: 6px;">
+        <button type="button" class="small secondary" onclick="clearCoachChat()">Clear</button>
+        <button type="button" class="small secondary" onclick="toggleCoachPanel(false)">✕</button>
+      </div>
     </div>
-    <textarea id="coach-prompt" rows="3" placeholder="Ask about your workouts, recovery, nutrition, or progression..."></textarea>
-    <button type="button" onclick="askCoach()">Ask Coach</button>
-    <div class="coach-reply-box" id="coach-reply">Coach response will appear here...</div>
+    <div class="coach-messages" id="coach-messages">
+      <div class="chat-bubble assistant">Hi! Ask me for coaching advice, tell me to build a training program on your calendar, or ask me to start a workout.</div>
+    </div>
+    <div class="coach-input-row">
+      <textarea id="coach-prompt" rows="1" placeholder="Message Coach... (Enter to send)" onkeydown="onCoachKeyDown(event)"></textarea>
+      <button type="button" onclick="askCoach()">Send</button>
+    </div>
   </div>
   <button type="button" class="coach-fab" id="coach-fab" onclick="toggleCoachPanel()">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/><path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z"/></svg>
@@ -3261,6 +3659,7 @@ def ui() -> str:
     let savedTemplates = [];
     let draftPlanExercises = [];
     let calendarEvents = [];
+    let recoveryData = { fatigued_muscles: [], recovering_muscles: [], days_since_last_workout: null, last_workout_title: null };
     let calYear = new Date().getFullYear();
     let calMonth = new Date().getMonth();
     let selectedCalDate = new Date().toISOString().slice(0, 10);
@@ -3290,6 +3689,40 @@ def ui() -> str:
       const panel = document.getElementById("coach-panel");
       const open = forceState !== null ? forceState : !panel.classList.contains("open");
       panel.classList.toggle("open", open);
+      if (open) {
+        setTimeout(() => document.getElementById("coach-prompt").focus(), 50);
+      }
+    }
+
+    function clearCoachChat() {
+      conversationId = null;
+      document.getElementById("coach-messages").innerHTML =
+        `<div class="chat-bubble assistant">Chat cleared. How can I help with your training or nutrition?</div>`;
+    }
+
+    function appendChatBubble(role, text, actionBadges = []) {
+      const box = document.getElementById("coach-messages");
+      const div = document.createElement("div");
+      div.className = `chat-bubble ${role}`;
+      div.textContent = text;
+      actionBadges.forEach(label => {
+        const br = document.createElement("br");
+        const pill = document.createElement("span");
+        pill.className = "chat-action-pill";
+        pill.textContent = label;
+        div.appendChild(br);
+        div.appendChild(pill);
+      });
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      return div;
+    }
+
+    function onCoachKeyDown(ev) {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        askCoach();
+      }
     }
 
     function switchTab(tabName) {
@@ -3297,6 +3730,7 @@ def ui() -> str:
         document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
         document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
       });
+      if (tabName === "dashboard") renderDashboardRecoveryMap();
       if (tabName === "builder") renderBuilderBodyMap();
       if (tabName === "live") renderLiveBodyMap();
     }
@@ -3360,9 +3794,8 @@ def ui() -> str:
       for (let y = 20; y < h; y += 24) {
         lines.push(`<line x1="0" y1="${y}" x2="${w}" y2="${y}" class="bp-grid-line" />`);
       }
-      // Blueprint registration crosshairs
-      lines.push(`<path d="M64 34h8 M68 30v8" class="bp-cross" />`);
-      lines.push(`<path d="M208 34h8 M212 30v8" class="bp-cross" />`);
+      lines.push(`<path d="M66 34h8 M70 30v8" class="bp-cross" />`);
+      lines.push(`<path d="M206 34h8 M210 30v8" class="bp-cross" />`);
       lines.push(`<line x1="140" y1="18" x2="140" y2="274" class="bp-grid-line" />`);
       return lines.join("");
     }
@@ -3377,27 +3810,21 @@ def ui() -> str:
         return `
           <text x="${cx}" y="278" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="600" letter-spacing="0.08em">FRONT</text>
           <line x1="${cx - hOff}" y1="268" x2="${cx + hOff}" y2="268" class="bp-dim" />
-          <!-- Cranium & Neck -->
           <path d="M${cx} 21 C${cx - 8} 21, ${cx - 11} 27, ${cx - 10} 36 C${cx - 9} 43, ${cx - 4} 47, ${cx} 47 C${cx + 4} 47, ${cx + 9} 43, ${cx + 10} 36 C${cx + 11} 27, ${cx + 8} 21, ${cx} 21 Z" class="body-frame" />
           <path d="M${cx - 5.5} 46 L${cx + 5.5} 46 L${cx + 8} 56 L${cx - 8} 56 Z" class="body-frame" />
-          <!-- Torso & Limbs Base -->
           <path d="M${cx - 8} 56 C${cx - sOff} 57, ${cx - sOff - 6} 62, ${cx - sOff - 8} 75 L${cx - sOff - 14} 135 L${cx - sOff - 17} 145 L${cx - sOff - 11} 147 L${cx - sOff - 8} 136 L${cx - sOff - 2} 84 L${cx - wOff} 132 L${cx - hOff} 148 L${cx - hOff + 3} 202 L${cx - hOff + 2} 260 L${cx - hOff + 8} 260 L${cx - hOff + 10} 204 L${cx - 2} 154 L${cx + 2} 154 L${cx + hOff - 10} 204 L${cx + hOff - 8} 260 L${cx + hOff - 2} 260 L${cx + hOff - 3} 202 L${cx + hOff} 148 L${cx + wOff} 132 L${cx + sOff + 2} 84 L${cx + sOff + 8} 136 L${cx + sOff + 11} 147 L${cx + sOff + 17} 145 L${cx + sOff + 14} 135 L${cx + sOff + 8} 75 C${cx + sOff + 6} 62, ${cx + sOff} 57, ${cx + 8} 56 Z" class="body-frame" />
 
-          <!-- Traps -->
           <path d="M${cx - 6} 50 L${cx + 6} 50 L${cx + 18} 58 L${cx + 9} 60 L${cx} 54 L${cx - 9} 60 L${cx - 18} 58 Z" class="${cls("traps")}" />
-          <!-- Front & Side Delts -->
           <path d="M${cx - sOff + 3} 57 C${cx - sOff - 4} 58, ${cx - sOff - 7} 65, ${cx - sOff - 4} 73 L${cx - sOff + 2} 72 C${cx - sOff + 3} 66, ${cx - sOff + 4} 61, ${cx - sOff + 3} 57 Z" class="${cls("side_delts")}" />
           <path d="M${cx + sOff - 3} 57 C${cx + sOff + 4} 58, ${cx + sOff + 7} 65, ${cx + sOff + 4} 73 L${cx + sOff - 2} 72 C${cx + sOff - 3} 66, ${cx + sOff - 4} 61, ${cx + sOff - 3} 57 Z" class="${cls("side_delts")}" />
           <path d="M${cx - sOff + 3} 57 C${cx - sOff + 8} 59, ${cx - sOff + 9} 66, ${cx - sOff + 4} 73 L${cx - sOff + 1} 70 Z" class="${cls("front_delts")}" />
           <path d="M${cx + sOff - 3} 57 C${cx + sOff - 8} 59, ${cx + sOff - 9} 66, ${cx + sOff - 4} 73 L${cx + sOff - 1} 70 Z" class="${cls("front_delts")}" />
 
-          <!-- Upper Chest & Pectorals -->
           <path d="M${cx - 9} 59 L${cx - 1} 62 L${cx - 1} 68 L${cx - 16} 66 Z" class="${cls("upper_chest")}" />
           <path d="M${cx + 9} 59 L${cx + 1} 62 L${cx + 1} 68 L${cx + 16} 66 Z" class="${cls("upper_chest")}" />
           <path d="M${cx - 16} 66 C${cx - 10} 67, ${cx - 5} 68, ${cx - 1} 68 L${cx - 1} 82 C${cx - 8} 83, ${cx - 15} 80, ${cx - 17} 74 Z" class="${cls("chest")}" />
           <path d="M${cx + 16} 66 C${cx + 10} 67, ${cx + 5} 68, ${cx + 1} 68 L${cx + 1} 82 C${cx + 8} 83, ${cx + 15} 80, ${cx + 17} 74 Z" class="${cls("chest")}" />
 
-          <!-- Abs (Segmented Rectus Abdominis) -->
           <rect x="${cx - 7.5}" y="84" width="6.5" height="12" rx="2" class="${cls("abs")}" />
           <rect x="${cx + 1}" y="84" width="6.5" height="12" rx="2" class="${cls("abs")}" />
           <rect x="${cx - 8}" y="98" width="7" height="13" rx="2" class="${cls("abs")}" />
@@ -3405,17 +3832,14 @@ def ui() -> str:
           <path d="M${cx - 8} 113 L${cx - 1} 113 L${cx - 1} 130 L${cx - 6.5} 130 Z" class="${cls("abs")}" />
           <path d="M${cx + 1} 113 L${cx + 8} 113 L${cx + 6.5} 130 L${cx + 1} 130 Z" class="${cls("abs")}" />
 
-          <!-- Obliques -->
           <path d="M${cx - 16} 81 L${cx - 9} 85 L${cx - 9} 129 L${cx - wOff} 130 C${cx - wOff - 1} 112, ${cx - wOff - 1} 96, ${cx - 16} 81 Z" class="${cls("obliques")}" />
           <path d="M${cx + 16} 81 L${cx + 9} 85 L${cx + 9} 129 L${cx + wOff} 130 C${cx + wOff + 1} 112, ${cx + wOff + 1} 96, ${cx + 16} 81 Z" class="${cls("obliques")}" />
 
-          <!-- Biceps & Forearms -->
           <path d="M${cx - sOff - 4} 74 C${cx - sOff - 9} 82, ${cx - sOff - 10} 95, ${cx - sOff - 6} 105 L${cx - sOff - 1} 104 C${cx - sOff} 93, ${cx - sOff - 1} 82, ${cx - sOff - 4} 74 Z" class="${cls("biceps")}" />
           <path d="M${cx + sOff + 4} 74 C${cx + sOff + 9} 82, ${cx + sOff + 10} 95, ${cx + sOff + 6} 105 L${cx + sOff + 1} 104 C${cx + sOff} 93, ${cx + sOff + 1} 82, ${cx + sOff + 4} 74 Z" class="${cls("biceps")}" />
           <path d="M${cx - sOff - 7} 106 L${cx - sOff - 1} 105 L${cx - sOff - 9} 136 L${cx - sOff - 14} 135 Z" class="${cls("forearms")}" />
           <path d="M${cx + sOff + 7} 106 L${cx + sOff + 1} 105 L${cx + sOff + 9} 136 L${cx + sOff + 14} 135 Z" class="${cls("forearms")}" />
 
-          <!-- Hip Flexors, Quads, Adductors & Calves -->
           <path d="M${cx - hOff + 1} 134 L${cx - 8} 145 L${cx - hOff + 2} 152 Z" class="${cls("hip_flexors")}" />
           <path d="M${cx + hOff - 1} 134 L${cx + 8} 145 L${cx + hOff - 2} 152 Z" class="${cls("hip_flexors")}" />
           <path d="M${cx - hOff + 1} 151 C${cx - hOff - 2} 168, ${cx - hOff - 1} 184, ${cx - hOff + 3} 197 L${cx - 7} 197 L${cx - 6} 154 Z" class="${cls("quads")}" />
@@ -3434,31 +3858,22 @@ def ui() -> str:
         <path d="M${cx - 5.5} 46 L${cx + 5.5} 46 L${cx + 8} 56 L${cx - 8} 56 Z" class="body-frame" />
         <path d="M${cx - 8} 56 C${cx - sOff} 57, ${cx - sOff - 6} 62, ${cx - sOff - 8} 75 L${cx - sOff - 14} 135 L${cx - sOff - 17} 145 L${cx - sOff - 11} 147 L${cx - sOff - 8} 136 L${cx - sOff - 2} 84 L${cx - wOff} 132 L${cx - hOff} 148 L${cx - hOff + 3} 202 L${cx - hOff + 2} 260 L${cx - hOff + 8} 260 L${cx - hOff + 10} 204 L${cx - 2} 154 L${cx + 2} 154 L${cx + hOff - 10} 204 L${cx + hOff - 8} 260 L${cx + hOff - 2} 260 L${cx + hOff - 3} 202 L${cx + hOff} 148 L${cx + wOff} 132 L${cx + sOff + 2} 84 L${cx + sOff + 8} 136 L${cx + sOff + 11} 147 L${cx + sOff + 17} 145 L${cx + sOff + 14} 135 L${cx + sOff + 8} 75 C${cx + sOff + 6} 62, ${cx + sOff} 57, ${cx + 8} 56 Z" class="body-frame" />
 
-        <!-- Traps (Diamond) -->
         <path d="M${cx - 6} 48 L${cx + 6} 48 L${cx + 16} 60 L${cx} 82 L${cx - 16} 60 Z" class="${cls("traps")}" />
-        <!-- Rear Delts -->
         <path d="M${cx - sOff + 3} 57 C${cx - sOff - 4} 58, ${cx - sOff - 7} 65, ${cx - sOff - 3} 73 L${cx - sOff + 2} 72 Z" class="${cls("rear_delts")}" />
         <path d="M${cx + sOff - 3} 57 C${cx + sOff + 4} 58, ${cx + sOff + 7} 65, ${cx + sOff + 3} 73 L${cx + sOff - 2} 72 Z" class="${cls("rear_delts")}" />
-        <!-- Upper Back -->
         <path d="M${cx - 15} 61 L${cx - 1} 82 L${cx - 1} 93 L${cx - 14} 88 Z" class="${cls("upper_back")}" />
         <path d="M${cx + 15} 61 L${cx + 1} 82 L${cx + 1} 93 L${cx + 14} 88 Z" class="${cls("upper_back")}" />
-        <!-- Lats -->
         <path d="M${cx - sOff + 1} 74 L${cx - 13} 89 L${cx - 5} 114 L${cx - wOff} 118 C${cx - sOff - 1} 103, ${cx - sOff - 1} 88, ${cx - sOff + 1} 74 Z" class="${cls("lats")}" />
         <path d="M${cx + sOff - 1} 74 L${cx + 13} 89 L${cx + 5} 114 L${cx + wOff} 118 C${cx + sOff + 1} 103, ${cx + sOff + 1} 88, ${cx + sOff - 1} 74 Z" class="${cls("lats")}" />
-        <!-- Lower Back -->
         <path d="M${cx - 5} 94 L${cx + 5} 94 L${cx + 7} 123 L${cx - 7} 123 Z" class="${cls("lower_back")}" />
-        <!-- Triceps & Forearms -->
         <path d="M${cx - sOff - 4} 74 C${cx - sOff - 9} 82, ${cx - sOff - 10} 95, ${cx - sOff - 6} 105 L${cx - sOff - 1} 104 Z" class="${cls("triceps")}" />
         <path d="M${cx + sOff + 4} 74 C${cx + sOff + 9} 82, ${cx + sOff + 10} 95, ${cx + sOff + 6} 105 L${cx + sOff + 1} 104 Z" class="${cls("triceps")}" />
         <path d="M${cx - sOff - 7} 106 L${cx - sOff - 1} 105 L${cx - sOff - 9} 136 L${cx - sOff - 14} 135 Z" class="${cls("forearms")}" />
         <path d="M${cx + sOff + 7} 106 L${cx + sOff + 1} 105 L${cx + sOff + 9} 136 L${cx + sOff + 14} 135 Z" class="${cls("forearms")}" />
-        <!-- Glutes -->
         <path d="M${cx - wOff} 123 L${cx - 1} 124 L${cx - 1} 152 C${cx - 9} 154, ${cx - hOff - 1} 148, ${cx - hOff} 137 Z" class="${cls("glutes")}" />
         <path d="M${cx + wOff} 123 L${cx + 1} 124 L${cx + 1} 152 C${cx + 9} 154, ${cx + hOff + 1} 148, ${cx + hOff} 137 Z" class="${cls("glutes")}" />
-        <!-- Hamstrings -->
         <path d="M${cx - hOff + 1} 150 L${cx - 2} 153 L${cx - 3} 197 L${cx - hOff + 3} 197 Z" class="${cls("hamstrings")}" />
         <path d="M${cx + hOff - 1} 150 L${cx + 2} 153 L${cx + 3} 197 L${cx + hOff - 3} 197 Z" class="${cls("hamstrings")}" />
-        <!-- Calves -->
         <path d="M${cx - hOff + 4} 210 C${cx - hOff + 1} 228, ${cx - hOff + 2} 245, ${cx - hOff + 4} 260 L${cx - 3} 260 L${cx - 2} 210 Z" class="${cls("calves")}" />
         <path d="M${cx + hOff - 4} 210 C${cx + hOff - 1} 228, ${cx + hOff - 2} 245, ${cx + hOff - 4} 260 L${cx + 3} 260 L${cx + 2} 210 Z" class="${cls("calves")}" />
       `;
@@ -3478,6 +3893,37 @@ def ui() -> str:
         ${buildSingleFigure(70, gender, "FRONT", cls)}
         ${buildSingleFigure(210, gender, "BACK", cls)}
       </svg>`;
+    }
+
+    function renderDashboardRecoveryMap() {
+      const fatigued = new Set((recoveryData.fatigued_muscles || []).map(normalizeMuscle).filter(Boolean));
+      const recovering = new Set((recoveryData.recovering_muscles || []).map(normalizeMuscle).filter(Boolean));
+      const gender = activeUser.gender || "male";
+
+      document.getElementById("dash-gender-label").textContent = gender === "female" ? "Female" : "Male";
+      document.getElementById("dash-body-svg-wrap").innerHTML = buildAnatomicalSvg(gender, fatigued, new Set(), recovering);
+
+      const metaEl = document.getElementById("recovery-meta");
+      if (recoveryData.days_since_last_workout !== null && recoveryData.days_since_last_workout !== undefined) {
+        const dText = recoveryData.days_since_last_workout === 0
+          ? "Today"
+          : `${recoveryData.days_since_last_workout} day(s) ago`;
+        metaEl.textContent = `Last workout: ${recoveryData.last_workout_title || "Session"} (${dText})`;
+      } else {
+        metaEl.textContent = "All muscle groups fresh — log a workout to track recovery.";
+      }
+
+      const sumEl = document.getElementById("dash-recovery-summary");
+      const allTrained = Array.from(new Set([...fatigued, ...recovering]));
+      sumEl.textContent = allTrained.length
+        ? "Recently worked: " + allTrained.map(formatMuscleLabel).join(", ")
+        : "No muscles under fatigue in the past 7 days.";
+    }
+
+    async function loadRecovery() {
+      const res = await fetch("api/recovery");
+      recoveryData = await res.json();
+      renderDashboardRecoveryMap();
     }
 
     function renderBuilderBodyMap() {
@@ -3614,7 +4060,10 @@ def ui() -> str:
             <div>
               <strong>${e.title}</strong> <span class="badge ${e.status === "completed" ? "ok" : ""}">${e.status}</span>
             </div>
-            ${e.source === "scheduled" ? `<button type="button" class="danger" onclick="deleteScheduledWorkout(${e.id})">Remove</button>` : ""}
+            <div style="display: flex; gap: 4px;">
+              ${e.template_id ? `<button type="button" class="small" onclick="startLiveFromTemplate(${e.template_id})">Start</button>` : ""}
+              ${e.source === "scheduled" ? `<button type="button" class="danger" onclick="deleteScheduledWorkout(${e.id})">Remove</button>` : ""}
+            </div>
           </div>
         `).join("");
       }
@@ -3714,6 +4163,7 @@ def ui() -> str:
         ? `Linked to ${activeUser.person_entity} (${activeUser.ha_user_id})`
         : `Home Assistant User ID: ${activeUser.ha_user_id}`;
 
+      renderDashboardRecoveryMap();
       renderBuilderBodyMap();
       renderLiveBodyMap();
     }
@@ -3736,6 +4186,7 @@ def ui() -> str:
       if (res.ok) {
         activeUser = await res.json();
         renderUserHeaderBadge();
+        renderDashboardRecoveryMap();
         renderBuilderBodyMap();
         renderLiveBodyMap();
         msg.textContent = "Profile saved.";
@@ -4461,6 +4912,7 @@ def ui() -> str:
         msg.textContent = "Workout and sets saved!";
         await loadWorkouts();
         await loadCalendar();
+        await loadRecovery();
         await loadEquipmentAndLibrary();
       } else {
         msg.textContent = "Error saving workout.";
@@ -4822,21 +5274,56 @@ def ui() -> str:
     }
 
     async function askCoach() {
-      const prompt = document.getElementById("coach-prompt").value.trim();
+      const inputEl = document.getElementById("coach-prompt");
+      const prompt = inputEl.value.trim();
       if (!prompt) return;
-      const box = document.getElementById("coach-reply");
-      box.textContent = "Thinking...";
-      const res = await fetch("api/coach", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, conversation_id: conversationId }),
-      });
-      const data = await res.json();
-      if (res.ok) {
+
+      appendChatBubble("user", prompt);
+      inputEl.value = "";
+      const pendingBubble = appendChatBubble("assistant", "Thinking...");
+
+      try {
+        const res = await fetch("api/coach", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, conversation_id: conversationId }),
+        });
+        const data = await res.json();
+        pendingBubble.remove();
+
+        if (!res.ok) {
+          appendChatBubble("assistant", `Error: ${data.detail || "Request failed"}`);
+          return;
+        }
+
         conversationId = data.conversation_id || conversationId;
-        box.textContent = data.reply;
-      } else {
-        box.textContent = `Error: ${data.detail || "Request failed"}`;
+        const badges = [];
+        const actions = data.actions || [];
+
+        for (const act of actions) {
+          if (act.type === "program_created") {
+            const count = (act.workouts || []).length;
+            badges.push(`Created & scheduled ${count} workout(s) on calendar`);
+            await loadTemplates();
+            await loadCalendar();
+          } else if (act.type === "start_workout") {
+            badges.push("Started workout in Live Tracker");
+            await loadTemplates();
+            if (act.template_id) {
+              startLiveFromTemplate(act.template_id);
+            } else {
+              switchTab("live");
+            }
+          } else if (act.type === "food_logged") {
+            badges.push(`Logged food: ${act.food_name}`);
+            await loadFood();
+          }
+        }
+
+        appendChatBubble("assistant", data.reply || "Done!", badges);
+      } catch (err) {
+        pendingBubble.remove();
+        appendChatBubble("assistant", "Network error communicating with Coach.");
       }
     }
 
@@ -4852,6 +5339,7 @@ def ui() -> str:
       await loadEquipmentAndLibrary();
       await loadTemplates();
       await loadCalendar();
+      await loadRecovery();
       renderDraftExercises();
       renderLiveBlocks();
       await refreshAll();
