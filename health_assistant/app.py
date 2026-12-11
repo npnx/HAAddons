@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN", "").strip()
@@ -61,13 +61,14 @@ def ensure_column(conn: sqlite3.Connection, table: str, col: str, col_def: str) 
 
 def init_db() -> None:
     with get_conn() as conn:
-        # Users table tied to Home Assistant users / Ingress headers
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS ha_users (
                 ha_user_id TEXT PRIMARY KEY,
                 display_name TEXT NOT NULL,
                 ha_username TEXT DEFAULT '',
+                person_entity TEXT DEFAULT '',
+                avatar_path TEXT DEFAULT '',
                 gender TEXT DEFAULT 'male',
                 dob TEXT DEFAULT '',
                 height_cm REAL DEFAULT 0,
@@ -76,6 +77,8 @@ def init_db() -> None:
             )
             """
         )
+        ensure_column(conn, "ha_users", "person_entity", "TEXT DEFAULT ''")
+        ensure_column(conn, "ha_users", "avatar_path", "TEXT DEFAULT ''")
 
         conn.execute(
             """
@@ -125,7 +128,6 @@ def init_db() -> None:
             )
             """
         )
-        # Migrate legacy entity_settings if missing ha_user_id
         es_cols = {row["name"] for row in conn.execute("PRAGMA table_info(entity_settings)").fetchall()}
         if "ha_user_id" not in es_cols:
             conn.execute("ALTER TABLE entity_settings RENAME TO entity_settings_old")
@@ -205,7 +207,6 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_food_logs_user_time ON food_logs (ha_user_id, logged_at)"
         )
 
-        # Shared Equipment & Plates inventory
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS gym_equipment (
@@ -228,7 +229,6 @@ def init_db() -> None:
             """
         )
 
-        # Exercise Library with primary + secondary muscle tags
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS exercise_library (
@@ -246,7 +246,6 @@ def init_db() -> None:
         )
         ensure_column(conn, "exercise_library", "secondary_muscles", "TEXT DEFAULT '[]'")
 
-        # Workout Templates & Planned Exercises (per user)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -281,18 +280,16 @@ def init_db() -> None:
             """
         )
 
-        # Ensure default user exists
         now_iso = datetime.now(timezone.utc).isoformat()
         conn.execute(
             """
             INSERT OR IGNORE INTO ha_users (ha_user_id, display_name, ha_username, gender, dob, created_at)
-            VALUES ('default', 'Default Athlete', 'default', 'male', '', ?)
+            VALUES ('default', 'Home Assistant User', 'default', 'male', '', ?)
             """,
             (now_iso,),
         )
         seed_user_entity_defaults(conn, "default")
 
-        # Seed starter equipment, plates, and exercises if empty
         eq_count = conn.execute("SELECT COUNT(*) AS c FROM gym_equipment").fetchone()["c"]
         if eq_count == 0:
             starter_eq = [
@@ -326,16 +323,21 @@ def init_db() -> None:
         ex_count = conn.execute("SELECT COUNT(*) AS c FROM exercise_library").fetchone()["c"]
         if ex_count == 0:
             starter_ex = [
-                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Shoulders"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, ""),
+                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, ""),
+                ("Incline Dumbbell Press", "Upper Chest", json.dumps(["Front Delts", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, ""),
                 ("Barbell Back Squat", "Quads", json.dumps(["Glutes", "Hamstrings", "Core"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, ""),
-                ("Barbell Deadlift", "Hamstrings", json.dumps(["Glutes", "Back", "Core", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 150, ""),
-                ("Barbell Bent-Over Row", "Back", json.dumps(["Biceps", "Rear Delts", "Core"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, ""),
-                ("Overhead Barbell Press", "Shoulders", json.dumps(["Triceps", "Core"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, ""),
-                ("Dumbbell Incline Press", "Chest", json.dumps(["Shoulders", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, ""),
-                ("Pull-Ups", "Back", json.dumps(["Biceps", "Forearms", "Core"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, ""),
-                ("Hanging Leg Raises", "Core", json.dumps(["Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, ""),
+                ("Romanian Deadlift", "Hamstrings", json.dumps(["Glutes", "Lower Back", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 120, ""),
+                ("Barbell Bent-Over Row", "Lats", json.dumps(["Upper Back", "Biceps", "Rear Delts", "Lower Back"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, ""),
+                ("Barbell Shrugs", "Traps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 75, ""),
+                ("Overhead Barbell Press", "Front Delts", json.dumps(["Side Delts", "Triceps", "Core"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, ""),
+                ("Dumbbell Lateral Raises", "Side Delts", json.dumps(["Traps"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
+                ("Pull-Ups", "Lats", json.dumps(["Upper Back", "Biceps", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, ""),
+                ("Barbell Bicep Curls", "Biceps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 60, ""),
+                ("Close-Grip Bench Press", "Triceps", json.dumps(["Chest", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench"]), 1, 20.0, 90, ""),
+                ("Hanging Leg Raises", "Abs", json.dumps(["Obliques", "Hip Flexors", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, ""),
+                ("Russian Twists", "Obliques", json.dumps(["Abs"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
                 ("Standing Calf Raises", "Calves", json.dumps([]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
-                ("Rowing Ergometer Intervals", "Back", json.dumps(["Quads", "Hamstrings", "Core", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, ""),
+                ("Rowing Ergometer Intervals", "Upper Back", json.dumps(["Lats", "Quads", "Hamstrings", "Abs", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, ""),
             ]
             conn.executemany(
                 """
@@ -351,11 +353,11 @@ def init_db() -> None:
 
 def seed_user_entity_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
     defaults = [
-        (ha_user_id, "live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"] if ha_user_id == "default" else "", "bpm", 0),
+        (ha_user_id, "live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
         (ha_user_id, "resting_hr", "Resting Heart Rate", "", "bpm", 0),
         (ha_user_id, "weight", "Body Weight", "", "kg", 0),
         (ha_user_id, "body_fat", "Body Fat", "", "%", 0),
-        (ha_user_id, "workout_toggle", "Workout Mode Toggle", DEFAULT_ENTITIES["workout_toggle"] if ha_user_id == "default" else "", "", 0),
+        (ha_user_id, "workout_toggle", "Workout Mode Toggle", DEFAULT_ENTITIES["workout_toggle"], "", 0),
     ]
     for uid, metric_key, label, entity_id, unit_hint, is_custom in defaults:
         conn.execute(
@@ -384,6 +386,13 @@ def ha_headers() -> dict[str, str]:
     return headers
 
 
+def ha_base_origin() -> str:
+    # http://supervisor/core/api -> http://supervisor/core
+    if HA_URL.endswith("/api"):
+        return HA_URL[:-4]
+    return HA_URL
+
+
 def get_ha_state(entity_id: str) -> dict[str, Any]:
     if not HA_TOKEN:
         raise HTTPException(
@@ -402,8 +411,59 @@ def get_ha_state(entity_id: str) -> dict[str, Any]:
         ) from exc
 
 
+def fire_ha_event(event_type: str, event_data: dict[str, Any]) -> dict[str, Any]:
+    """Fires a custom event onto the Home Assistant event bus (/api/events/<event_type>)."""
+    if not HA_TOKEN:
+        return {"fired": False, "reason": "No HA_TOKEN"}
+    clean_event = re.sub(r"[^a-z0-9_]+", "_", event_type.strip().lower())
+    url = f"{HA_URL}/events/{clean_event}"
+    payload = {
+        **event_data,
+        "source": "health_assistant",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        resp = requests.post(url, headers=ha_headers(), json=payload, timeout=8)
+        resp.raise_for_status()
+        return {"fired": True, "event_type": clean_event, "data": payload}
+    except requests.RequestException as exc:
+        return {"fired": False, "event_type": clean_event, "error": str(exc)}
+
+
+def call_ha_service(domain: str, service: str, service_data: dict[str, Any]) -> dict[str, Any]:
+    """Calls a Home Assistant service (/api/services/<domain>/<service>)."""
+    if not HA_TOKEN:
+        raise HTTPException(status_code=500, detail="Missing HA_TOKEN / SUPERVISOR_TOKEN.")
+    d = re.sub(r"[^a-z0-9_]+", "_", domain.strip().lower())
+    s = re.sub(r"[^a-z0-9_]+", "_", service.strip().lower())
+    url = f"{HA_URL}/services/{d}/{s}"
+    try:
+        resp = requests.post(url, headers=ha_headers(), json=service_data, timeout=10)
+        resp.raise_for_status()
+        return {"called": True, "service": f"{d}.{s}", "result": resp.json()}
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to call HA service {d}.{s}: {exc}",
+        ) from exc
+
+
+def sync_workout_toggle_in_ha(ha_user_id: str, turn_on: bool) -> None:
+    """Turns the user's configured workout_toggle entity on or off if mapped."""
+    cfg_map = {c["metric_key"]: c for c in get_configured_entities(ha_user_id)}
+    toggle_ent = (cfg_map.get("workout_toggle", {}).get("entity_id") or "").strip()
+    if not toggle_ent or "." not in toggle_ent:
+        return
+    domain = toggle_ent.split(".", 1)[0]
+    svc = "turn_on" if turn_on else "turn_off"
+    try:
+        call_ha_service(domain, svc, {"entity_id": toggle_ent})
+    except HTTPException:
+        pass
+
+
 def fetch_ha_person_entities() -> list[dict[str, Any]]:
-    """Reads Home Assistant person.* states to discover linked HA users."""
+    """Reads Home Assistant person.* states to discover linked HA users & entity_picture."""
     if not HA_TOKEN:
         return []
     try:
@@ -421,6 +481,7 @@ def fetch_ha_person_entities() -> list[dict[str, Any]]:
                         "ha_user_id": str(uid),
                         "person_entity": ent_id,
                         "display_name": attrs.get("friendly_name") or ent_id.split(".", 1)[1].title(),
+                        "entity_picture": attrs.get("entity_picture") or "",
                         "state": st.get("state"),
                     }
                 )
@@ -440,57 +501,78 @@ def compute_age(dob_str: str) -> int | None:
         return None
 
 
-def resolve_active_user(
-    x_ha_user_id: str | None = None,
+def resolve_signed_in_user(
     x_remote_user_id: str | None = None,
     x_remote_user_name: str | None = None,
     x_remote_user_display_name: str | None = None,
 ) -> dict[str, Any]:
-    """Resolves user from explicit UI selection or HA Ingress headers, auto-registering if new."""
-    chosen_id = (x_ha_user_id or x_remote_user_id or "").strip()
-    ingress_name = (x_remote_user_display_name or x_remote_user_name or "").strip()
+    """Resolves strictly the signed-in Home Assistant user via Ingress headers (or first HA person fallback)."""
+    ha_people = fetch_ha_person_entities()
+    people_by_uid = {p["ha_user_id"]: p for p in ha_people}
+    people_by_name = {p["display_name"].lower(): p for p in ha_people}
+
+    rem_id = (x_remote_user_id or "").strip()
+    rem_name = (x_remote_user_name or "").strip()
+    rem_display = (x_remote_user_display_name or rem_name).strip()
+
+    matched_person = None
+    if rem_id and rem_id in people_by_uid:
+        matched_person = people_by_uid[rem_id]
+    elif rem_display and rem_display.lower() in people_by_name:
+        matched_person = people_by_name[rem_display.lower()]
+    elif not rem_id and ha_people:
+        # Fallback when accessed directly outside Ingress without headers
+        matched_person = ha_people[0]
+
+    effective_id = rem_id or (matched_person["ha_user_id"] if matched_person else "default")
+    effective_name = (
+        rem_display
+        or (matched_person["display_name"] if matched_person else "")
+        or "Home Assistant User"
+    )
+    person_entity = matched_person["person_entity"] if matched_person else ""
+    avatar_path = matched_person["entity_picture"] if matched_person else ""
 
     with get_conn() as conn:
-        if x_remote_user_id:
-            rem_id = x_remote_user_id.strip()
-            existing_rem = conn.execute(
-                "SELECT * FROM ha_users WHERE ha_user_id = ?", (rem_id,)
-            ).fetchone()
-            if not existing_rem and rem_id:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                conn.execute(
-                    """
-                    INSERT INTO ha_users (ha_user_id, display_name, ha_username, gender, dob, created_at)
-                    VALUES (?, ?, ?, 'male', '', ?)
-                    """,
-                    (rem_id, ingress_name or f"HA User {rem_id[:6]}", (x_remote_user_name or "").strip(), now_iso),
-                )
-                seed_user_entity_defaults(conn, rem_id)
-                conn.commit()
-
-        if not chosen_id:
-            chosen_id = "default"
-
-        row = conn.execute(
-            "SELECT * FROM ha_users WHERE ha_user_id = ?", (chosen_id,)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        existing = conn.execute(
+            "SELECT * FROM ha_users WHERE ha_user_id = ?", (effective_id,)
         ).fetchone()
-        if not row:
-            now_iso = datetime.now(timezone.utc).isoformat()
+        if not existing:
             conn.execute(
                 """
-                INSERT INTO ha_users (ha_user_id, display_name, ha_username, gender, dob, created_at)
-                VALUES (?, ?, ?, 'male', '', ?)
+                INSERT INTO ha_users
+                    (ha_user_id, display_name, ha_username, person_entity, avatar_path, gender, dob, created_at)
+                VALUES (?, ?, ?, ?, ?, 'male', '', ?)
                 """,
-                (chosen_id, ingress_name or chosen_id, (x_remote_user_name or "").strip(), now_iso),
+                (effective_id, effective_name, rem_name, person_entity, avatar_path, now_iso),
             )
-            seed_user_entity_defaults(conn, chosen_id)
+            seed_user_entity_defaults(conn, effective_id)
             conn.commit()
-            row = conn.execute(
-                "SELECT * FROM ha_users WHERE ha_user_id = ?", (chosen_id,)
-            ).fetchone()
+        else:
+            # Keep display_name, person_entity, and avatar_path synced with Home Assistant
+            new_display = rem_display or (matched_person["display_name"] if matched_person else existing["display_name"])
+            conn.execute(
+                """
+                UPDATE ha_users
+                SET display_name = ?,
+                    ha_username = COALESCE(NULLIF(?, ''), ha_username),
+                    person_entity = COALESCE(NULLIF(?, ''), person_entity),
+                    avatar_path = COALESCE(NULLIF(?, ''), avatar_path)
+                WHERE ha_user_id = ?
+                """,
+                (new_display, rem_name, person_entity, avatar_path, effective_id),
+            )
+            seed_user_entity_defaults(conn, effective_id)
+            conn.commit()
 
+        row = conn.execute(
+            "SELECT * FROM ha_users WHERE ha_user_id = ?", (effective_id,)
+        ).fetchone()
         user_dict = dict(row)
         user_dict["age"] = compute_age(user_dict.get("dob") or "")
+        user_dict["has_avatar"] = bool(user_dict.get("avatar_path"))
+        user_dict["ingress_authenticated"] = bool(rem_id)
         return user_dict
 
 
@@ -636,10 +718,8 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
 
 # ---------------- Pydantic Models ----------------
 
-class UserProfileCreateOrUpdate(BaseModel):
-    ha_user_id: str = Field(..., min_length=1, max_length=120)
-    display_name: str = Field(..., min_length=1, max_length=100)
-    ha_username: str = Field(default="", max_length=100)
+class UserProfileUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=100)
     gender: str = Field(default="male", max_length=20)
     dob: str = Field(default="", max_length=20)
     height_cm: float = Field(default=0.0, ge=0, le=300)
@@ -758,101 +838,144 @@ class CoachGeneratePlanRequest(BaseModel):
     save_to_db: bool = True
 
 
-# ---------------- Users & Home Assistant Discovery ----------------
+class HAEventEmitRequest(BaseModel):
+    event_type: str = Field(..., min_length=1, max_length=80)
+    data: dict[str, Any] = Field(default_factory=dict)
 
-@app.get("/api/users")
-def list_users(
-    x_ha_user_id: str | None = Header(default=None),
+
+class HAServiceInvokeRequest(BaseModel):
+    domain: str = Field(..., min_length=1, max_length=60)
+    service: str = Field(..., min_length=1, max_length=60)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------- Signed-In Home Assistant User & Avatar Proxy ----------------
+
+@app.get("/api/me")
+def get_current_user(
     x_remote_user_id: str | None = Header(default=None),
     x_remote_user_name: str | None = Header(default=None),
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    active = resolve_active_user(
-        x_ha_user_id=x_ha_user_id,
+    return resolve_signed_in_user(
         x_remote_user_id=x_remote_user_id,
         x_remote_user_name=x_remote_user_name,
         x_remote_user_display_name=x_remote_user_display_name,
     )
-    ha_people = fetch_ha_person_entities()
-    now_iso = datetime.now(timezone.utc).isoformat()
-    with get_conn() as conn:
-        for p in ha_people:
-            uid = p["ha_user_id"]
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO ha_users (ha_user_id, display_name, ha_username, gender, dob, created_at)
-                VALUES (?, ?, ?, 'male', '', ?)
-                """,
-                (uid, p["display_name"], p["person_entity"], now_iso),
-            )
-            seed_user_entity_defaults(conn, uid)
-        conn.commit()
-        users = []
-        for r in conn.execute("SELECT * FROM ha_users ORDER BY display_name ASC").fetchall():
-            u = dict(r)
-            u["age"] = compute_age(u.get("dob") or "")
-            users.append(u)
-
-    return {
-        "active_user": active,
-        "users": users,
-        "ha_people": ha_people,
-        "ingress_detected": bool(x_remote_user_id),
-    }
 
 
-@app.post("/api/users")
-def upsert_user(payload: UserProfileCreateOrUpdate) -> dict[str, Any]:
-    uid = payload.ha_user_id.strip()
+@app.put("/api/me")
+def update_current_user(
+    payload: UserProfileUpdate,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(
+        x_remote_user_id=x_remote_user_id,
+        x_remote_user_name=x_remote_user_name,
+        x_remote_user_display_name=x_remote_user_display_name,
+    )
+    uid = user["ha_user_id"]
     gender_clean = payload.gender.strip().lower()
     if gender_clean not in ("male", "female"):
         gender_clean = "male"
-    now_iso = datetime.now(timezone.utc).isoformat()
+    new_name = (payload.display_name or user["display_name"]).strip()
+
     with get_conn() as conn:
-        existing = conn.execute(
-            "SELECT ha_user_id FROM ha_users WHERE ha_user_id = ?", (uid,)
-        ).fetchone()
-        if existing:
-            conn.execute(
-                """
-                UPDATE ha_users
-                SET display_name = ?, ha_username = ?, gender = ?, dob = ?, height_cm = ?, goal = ?
-                WHERE ha_user_id = ?
-                """,
-                (
-                    payload.display_name.strip(),
-                    payload.ha_username.strip(),
-                    gender_clean,
-                    payload.dob.strip(),
-                    float(payload.height_cm),
-                    payload.goal.strip(),
-                    uid,
-                ),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO ha_users
-                    (ha_user_id, display_name, ha_username, gender, dob, height_cm, goal, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    uid,
-                    payload.display_name.strip(),
-                    payload.ha_username.strip(),
-                    gender_clean,
-                    payload.dob.strip(),
-                    float(payload.height_cm),
-                    payload.goal.strip(),
-                    now_iso,
-                ),
-            )
-        seed_user_entity_defaults(conn, uid)
+        conn.execute(
+            """
+            UPDATE ha_users
+            SET display_name = ?, gender = ?, dob = ?, height_cm = ?, goal = ?
+            WHERE ha_user_id = ?
+            """,
+            (
+                new_name,
+                gender_clean,
+                payload.dob.strip(),
+                float(payload.height_cm),
+                payload.goal.strip(),
+                uid,
+            ),
+        )
         conn.commit()
         row = conn.execute("SELECT * FROM ha_users WHERE ha_user_id = ?", (uid,)).fetchone()
         res = dict(row)
         res["age"] = compute_age(res.get("dob") or "")
+        res["has_avatar"] = bool(res.get("avatar_path"))
+        res["ingress_authenticated"] = user.get("ingress_authenticated", False)
         return res
+
+
+@app.get("/api/me/avatar")
+def get_user_avatar(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+):
+    """Proxies the signed-in Home Assistant user's person entity_picture."""
+    user = resolve_signed_in_user(
+        x_remote_user_id=x_remote_user_id,
+        x_remote_user_name=x_remote_user_name,
+        x_remote_user_display_name=x_remote_user_display_name,
+    )
+    pic_path = (user.get("avatar_path") or "").strip()
+    if not pic_path or not HA_TOKEN:
+        raise HTTPException(status_code=404, detail="No profile picture available.")
+
+    target_url = pic_path if pic_path.startswith("http") else f"{ha_base_origin()}{pic_path}"
+    try:
+        resp = requests.get(
+            target_url,
+            headers={"Authorization": f"Bearer {HA_TOKEN}"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        content_type = resp.headers.get("Content-Type", "image/jpeg")
+        return Response(content=resp.content, media_type=content_type)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to load avatar: {exc}") from exc
+
+
+# ---------------- Home Assistant Events & Services ----------------
+
+@app.post("/api/ha/event")
+def emit_ha_event_endpoint(
+    req: HAEventEmitRequest,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Fires a Health Assistant lifecycle event onto the Home Assistant event bus."""
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    ev_type = req.event_type.strip().lower()
+    if not ev_type.startswith("health_assistant_"):
+        ev_type = f"health_assistant_{ev_type}"
+
+    enriched = {
+        "user_id": user["ha_user_id"],
+        "user_name": user["display_name"],
+        **req.data,
+    }
+
+    if ev_type == "health_assistant_workout_started":
+        sync_workout_toggle_in_ha(user["ha_user_id"], True)
+    elif ev_type == "health_assistant_workout_ended":
+        sync_workout_toggle_in_ha(user["ha_user_id"], False)
+
+    return fire_ha_event(ev_type, enriched)
+
+
+@app.post("/api/ha/service")
+def invoke_ha_service_endpoint(
+    req: HAServiceInvokeRequest,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Allows Health Assistant UI or automations to call a Home Assistant service."""
+    resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    return call_ha_service(req.domain, req.service, req.data)
 
 
 # ---------------- Core & Settings Endpoints ----------------
@@ -870,20 +993,22 @@ def health_check() -> dict[str, Any]:
 
 @app.get("/api/entities")
 def list_entities(
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     return get_configured_entities(user["ha_user_id"])
 
 
 @app.put("/api/entities")
 def update_entities(
     payload: EntityConfigUpdate,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         for metric_key, raw_entity in payload.entities.items():
@@ -913,10 +1038,11 @@ def update_entities(
 @app.post("/api/entities/custom")
 def create_custom_metric(
     payload: CustomMetricCreate,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     key_source = payload.metric_key.strip() or payload.label.strip()
     metric_key = slugify_metric_key(key_source)
@@ -962,10 +1088,11 @@ def create_custom_metric(
 @app.delete("/api/entities/{metric_key}")
 def delete_custom_metric(
     metric_key: str,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     clean_key = metric_key.strip()
     if clean_key in BUILTIN_KEYS:
@@ -987,10 +1114,11 @@ def delete_custom_metric(
 @app.get("/api/telemetry")
 def telemetry(
     record: bool = True,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     configured = get_configured_entities(uid)
     metrics_out: dict[str, Any] = {}
@@ -1070,10 +1198,11 @@ def telemetry(
 def metric_history(
     metric_key: str,
     limit: int = 60,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     safe_limit = max(1, min(limit, 500))
     with get_conn() as conn:
@@ -1093,10 +1222,11 @@ def metric_history(
 @app.post("/api/history/manual")
 def add_manual_metric(
     point: ManualMetricPoint,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     cfg_map = {c["metric_key"]: c for c in get_configured_entities(uid)}
     ent = cfg_map.get(point.metric_key, {}).get("entity_id") or "manual"
@@ -1108,6 +1238,10 @@ def add_manual_metric(
         float(point.value),
         unit,
         allow_duplicate_consecutive=True,
+    )
+    fire_ha_event(
+        "health_assistant_metric_logged",
+        {"user_id": uid, "user_name": user["display_name"], "metric_key": point.metric_key, "value": point.value, "unit": unit},
     )
     return {"status": "recorded", "metric_key": point.metric_key, "value": point.value}
 
@@ -1204,10 +1338,11 @@ def api_calculate_plates(target_weight: float, bar_weight: float = 20.0) -> dict
 
 @app.get("/api/exercises")
 def list_exercises(
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         rows = conn.execute(
@@ -1326,10 +1461,11 @@ def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[s
 
 @app.get("/api/templates")
 def list_templates(
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         tpl_rows = conn.execute(
@@ -1339,16 +1475,9 @@ def list_templates(
         return [serialize_template(conn, r) for r in tpl_rows]
 
 
-@app.post("/api/templates")
-def create_template(
-    payload: WorkoutTemplateCreate,
-    x_ha_user_id: str | None = Header(default=None),
-    x_remote_user_id: str | None = Header(default=None),
-) -> dict[str, Any]:
+def _save_template_for_user(uid: str, payload: WorkoutTemplateCreate) -> dict[str, Any]:
     if not payload.exercises:
         raise HTTPException(status_code=400, detail="Add at least one exercise to the workout plan.")
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
-    uid = user["ha_user_id"]
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         cur = conn.execute(
@@ -1396,13 +1525,36 @@ def create_template(
         return serialize_template(conn, row)
 
 
+@app.post("/api/templates")
+def create_template(
+    payload: WorkoutTemplateCreate,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    saved = _save_template_for_user(user["ha_user_id"], payload)
+    fire_ha_event(
+        "health_assistant_plan_created",
+        {
+            "user_id": user["ha_user_id"],
+            "user_name": user["display_name"],
+            "template_id": saved["id"],
+            "plan_name": saved["name"],
+            "created_by": saved["created_by"],
+        },
+    )
+    return saved
+
+
 @app.delete("/api/templates/{tpl_id}")
 def delete_template(
     tpl_id: int,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         owned = conn.execute(
@@ -1421,10 +1573,11 @@ def delete_template(
 
 @app.get("/api/food")
 def list_food(
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with get_conn() as conn:
@@ -1457,10 +1610,11 @@ def list_food(
 @app.post("/api/food")
 def create_food(
     payload: FoodLogCreate,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
@@ -1493,16 +1647,30 @@ def create_food(
         )
         conn.commit()
         entry_id = cur.lastrowid
+
+    fire_ha_event(
+        "health_assistant_food_logged",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "food_id": entry_id,
+            "food_name": payload.food_name.strip(),
+            "meal_type": payload.meal_type.strip() or "Meal",
+            "calories": payload.calories,
+            "protein_g": payload.protein_g,
+        },
+    )
     return {"id": entry_id, "food_name": payload.food_name.strip(), "logged_at": now_iso}
 
 
 @app.delete("/api/food/{entry_id}")
 def delete_food(
     entry_id: int,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         cur = conn.execute(
@@ -1519,10 +1687,11 @@ def delete_food(
 
 @app.get("/api/workouts")
 def list_workouts(
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     with get_conn() as conn:
         rows = conn.execute(
@@ -1548,10 +1717,11 @@ def list_workouts(
 @app.post("/api/workouts")
 def create_workout(
     payload: WorkoutCreate,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     live_bpm = None
     if payload.hr_start is None:
@@ -1580,6 +1750,12 @@ def create_workout(
 
     hr_start = payload.hr_start if payload.hr_start is not None else live_bpm
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    completed_sets = [s for s in payload.sets if s.completed]
+    total_volume = round(
+        sum(float(s.actual_weight or 0) * int(s.actual_reps or 0) for s in completed_sets),
+        1,
+    )
 
     with get_conn() as conn:
         cur = conn.execute(
@@ -1626,6 +1802,21 @@ def create_workout(
                 ),
             )
         conn.commit()
+
+    sync_workout_toggle_in_ha(uid, False)
+    fire_ha_event(
+        "health_assistant_workout_ended",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "workout_id": workout_id,
+            "title": payload.title.strip(),
+            "sets_completed": len(completed_sets),
+            "total_volume": total_volume,
+            "hr_start": hr_start,
+            "hr_peak": payload.hr_peak,
+        },
+    )
 
     return {
         "id": workout_id,
@@ -1756,10 +1947,11 @@ def call_ha_conversation(text: str, conversation_id: str | None = None) -> dict[
 @app.post("/api/coach")
 def ask_coach(
     req: CoachRequest,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     context_payload = build_coach_context(user, req.include_recent_workouts)
     prompt_text = (
         "You are a concise, practical strength, nutrition, and health coach. "
@@ -1783,10 +1975,11 @@ def ask_coach(
 @app.post("/api/coach/generate-plan")
 def coach_generate_plan(
     req: CoachGeneratePlanRequest,
-    x_ha_user_id: str | None = Header(default=None),
     x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    user = resolve_active_user(x_ha_user_id, x_remote_user_id)
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     context_payload = build_coach_context(user, include_recent_workouts=5)
     schema_hint = {
         "name": "Upper Body Strength A",
@@ -1873,7 +2066,17 @@ def coach_generate_plan(
     )
 
     if req.save_to_db:
-        saved = create_template(tpl_payload, x_ha_user_id=user["ha_user_id"])
+        saved = _save_template_for_user(user["ha_user_id"], tpl_payload)
+        fire_ha_event(
+            "health_assistant_plan_created",
+            {
+                "user_id": user["ha_user_id"],
+                "user_name": user["display_name"],
+                "template_id": saved["id"],
+                "plan_name": saved["name"],
+                "created_by": "ai_coach",
+            },
+        )
         return {"saved": True, "template": saved}
 
     return {"saved": False, "draft": tpl_payload.model_dump()}
@@ -1921,29 +2124,36 @@ def ui() -> str:
       padding-bottom: 12px;
       border-bottom: 1px solid var(--border);
     }
-    .brand-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .brand-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
     h1 { margin: 0; font-size: 1.4rem; letter-spacing: -0.01em; }
     h1 span { color: var(--accent); }
     h2 { margin: 0 0 12px; font-size: 1.02rem; color: var(--accent); }
     h3 { margin: 0 0 8px; font-size: 0.94rem; color: var(--text); }
-    .user-pill {
-      display: flex;
+    .user-badge {
+      display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 9px;
       background: var(--surface);
       border: 1px solid var(--border);
-      padding: 4px 10px;
+      padding: 4px 12px 4px 5px;
       border-radius: 999px;
-      font-size: 0.84rem;
-    }
-    .user-pill select {
-      width: auto;
-      margin: 0;
-      padding: 2px 6px;
-      border: none;
-      background: transparent;
-      color: var(--text);
+      font-size: 0.86rem;
       font-weight: 600;
+    }
+    .avatar-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 0.8rem;
+      overflow: hidden;
     }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
     .tab-btn {
@@ -1988,7 +2198,7 @@ def ui() -> str:
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
       gap: 10px;
       margin-top: 10px;
     }
@@ -1998,8 +2208,19 @@ def ui() -> str:
       border-radius: 8px;
       padding: 10px;
     }
-    .stat-label { font-size: 0.76rem; color: var(--muted); }
-    .stat-val { font-size: 1.3rem; font-weight: 700; margin-top: 4px; color: var(--text); }
+    .stat-label { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+    .stat-val { font-size: 1.3rem; font-weight: 700; margin-top: 4px; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    @keyframes heartbeat {
+      0%, 100% { transform: scale(1); }
+      25% { transform: scale(1.18); }
+      50% { transform: scale(1); }
+      75% { transform: scale(1.12); }
+    }
+    .heart-pulse {
+      display: inline-flex;
+      color: var(--accent);
+      animation: heartbeat 1.3s infinite ease-in-out;
+    }
     label { display: block; font-size: 0.8rem; margin-top: 8px; color: #d1d5db; }
     input, textarea, select, button {
       width: 100%;
@@ -2148,15 +2369,17 @@ def ui() -> str:
     }
     .body-svg {
       width: 100%;
-      max-width: 240px;
+      max-width: 280px;
       height: auto;
     }
-    .muscle-base { fill: #7c828d; stroke: #1a1e25; stroke-width: 1.4; transition: fill 0.25s ease; }
-    .muscle-secondary { fill: rgba(249, 115, 22, 0.42); stroke: #1a1e25; stroke-width: 1.4; }
-    .muscle-workout { fill: rgba(249, 115, 22, 0.55); stroke: #1a1e25; stroke-width: 1.4; }
-    .muscle-primary { fill: #f97316; stroke: #1a1e25; stroke-width: 1.4; }
+    .body-frame { fill: #232833; stroke: #323947; stroke-width: 1.2; }
+    .muscle-base { fill: #69707d; stroke: #181c23; stroke-width: 1.1; transition: fill 0.25s ease; }
+    .muscle-secondary { fill: rgba(249, 115, 22, 0.38); stroke: #181c23; stroke-width: 1.1; }
+    .muscle-workout { fill: rgba(249, 115, 22, 0.62); stroke: #181c23; stroke-width: 1.1; }
+    .muscle-primary { fill: #f97316; stroke: #181c23; stroke-width: 1.1; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+    code.inline { background: var(--surface-2); border: 1px solid var(--border); padding: 2px 6px; border-radius: 5px; font-size: 0.8rem; color: #fdba74; }
   </style>
 </head>
 <body>
@@ -2164,9 +2387,9 @@ def ui() -> str:
     <div class="topbar">
       <div class="brand-row">
         <h1>Health <span>Assistant</span></h1>
-        <div class="user-pill">
-          <span class="muted">User:</span>
-          <select id="active-user-select" onchange="onSwitchUser()"></select>
+        <div class="user-badge" id="signed-in-user-badge">
+          <div class="avatar-circle" id="user-avatar-wrap">HA</div>
+          <span id="signed-in-user-name">Loading user...</span>
         </div>
       </div>
       <div class="tabs">
@@ -2295,8 +2518,8 @@ def ui() -> str:
             <div id="builder-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
             <div class="legend-row">
               <span><i class="dot" style="background: #f97316;"></i>Selected Primary</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.55);"></i>Workout Plan</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.35);"></i>Secondary</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.62);"></i>Workout Plan</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.38);"></i>Secondary</span>
             </div>
           </div>
           <div id="builder-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
@@ -2314,7 +2537,7 @@ def ui() -> str:
           <span class="muted">Click to expand</span>
         </summary>
         <div style="margin-top: 10px;">
-          <div class="muted">Generates and saves a plan tailored to your user profile, equipment, plates, and exercise library.</div>
+          <div class="muted">Generates and saves a plan tailored to your profile, equipment, plates, and exercise library.</div>
           <label>Workout Goal</label>
           <textarea id="ai-plan-goal" rows="2" placeholder="e.g. 45-minute push workout using my barbell and dumbbells"></textarea>
           <div class="row-2">
@@ -2349,15 +2572,24 @@ def ui() -> str:
                   <label>Primary Muscle</label>
                   <select id="ex-muscle">
                     <option value="Chest">Chest</option>
-                    <option value="Back">Back</option>
-                    <option value="Shoulders">Shoulders</option>
+                    <option value="Upper Chest">Upper Chest</option>
+                    <option value="Lats">Lats</option>
+                    <option value="Upper Back">Upper Back</option>
+                    <option value="Traps">Traps</option>
+                    <option value="Lower Back">Lower Back</option>
+                    <option value="Front Delts">Front Delts</option>
+                    <option value="Side Delts">Side Delts</option>
+                    <option value="Rear Delts">Rear Delts</option>
                     <option value="Biceps">Biceps</option>
                     <option value="Triceps">Triceps</option>
                     <option value="Forearms">Forearms</option>
-                    <option value="Core">Core</option>
+                    <option value="Abs">Abs</option>
+                    <option value="Obliques">Obliques</option>
+                    <option value="Hip Flexors">Hip Flexors</option>
                     <option value="Quads">Quads</option>
                     <option value="Hamstrings">Hamstrings</option>
                     <option value="Glutes">Glutes</option>
+                    <option value="Adductors">Adductors</option>
                     <option value="Calves">Calves</option>
                   </select>
                 </div>
@@ -2365,15 +2597,24 @@ def ui() -> str:
               <label>Secondary Muscles</label>
               <div class="eq-checks" id="ex-sec-muscles">
                 <label class="eq-chip"><input type="checkbox" value="Chest" /> Chest</label>
-                <label class="eq-chip"><input type="checkbox" value="Back" /> Back</label>
-                <label class="eq-chip"><input type="checkbox" value="Shoulders" /> Shoulders</label>
+                <label class="eq-chip"><input type="checkbox" value="Upper Chest" /> Upper Chest</label>
+                <label class="eq-chip"><input type="checkbox" value="Lats" /> Lats</label>
+                <label class="eq-chip"><input type="checkbox" value="Upper Back" /> Upper Back</label>
+                <label class="eq-chip"><input type="checkbox" value="Traps" /> Traps</label>
+                <label class="eq-chip"><input type="checkbox" value="Lower Back" /> Lower Back</label>
+                <label class="eq-chip"><input type="checkbox" value="Front Delts" /> Front Delts</label>
+                <label class="eq-chip"><input type="checkbox" value="Side Delts" /> Side Delts</label>
+                <label class="eq-chip"><input type="checkbox" value="Rear Delts" /> Rear Delts</label>
                 <label class="eq-chip"><input type="checkbox" value="Biceps" /> Biceps</label>
                 <label class="eq-chip"><input type="checkbox" value="Triceps" /> Triceps</label>
                 <label class="eq-chip"><input type="checkbox" value="Forearms" /> Forearms</label>
-                <label class="eq-chip"><input type="checkbox" value="Core" /> Core</label>
+                <label class="eq-chip"><input type="checkbox" value="Abs" /> Abs</label>
+                <label class="eq-chip"><input type="checkbox" value="Obliques" /> Obliques</label>
+                <label class="eq-chip"><input type="checkbox" value="Hip Flexors" /> Hip Flexors</label>
                 <label class="eq-chip"><input type="checkbox" value="Quads" /> Quads</label>
                 <label class="eq-chip"><input type="checkbox" value="Hamstrings" /> Hamstrings</label>
                 <label class="eq-chip"><input type="checkbox" value="Glutes" /> Glutes</label>
+                <label class="eq-chip"><input type="checkbox" value="Adductors" /> Adductors</label>
                 <label class="eq-chip"><input type="checkbox" value="Calves" /> Calves</label>
               </div>
               <div class="row-3">
@@ -2453,7 +2694,12 @@ def ui() -> str:
       <div class="timer-banner">
         <div>
           <div class="muted">Live Heart Rate</div>
-          <div style="font-size: 1.4rem; font-weight: 700;" id="live-tab-hr">-- bpm</div>
+          <div style="font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+            <span class="heart-pulse" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </span>
+            <span id="live-tab-hr">-- bpm</span>
+          </div>
         </div>
         <div>
           <div class="muted">Rest Timer</div>
@@ -2535,7 +2781,8 @@ def ui() -> str:
             <div id="live-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
             <div class="legend-row">
               <span><i class="dot" style="background: #f97316;"></i>Focused Exercise</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.55);"></i>Workout Muscles</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.62);"></i>Workout Muscles</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.38);"></i>Secondary</span>
             </div>
           </div>
           <div id="live-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
@@ -2637,8 +2884,8 @@ def ui() -> str:
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
-          <h2>User Profile (Linked to Home Assistant)</h2>
-          <div class="muted">Tracks gender (updates muscle diagram), date of birth, height, and goal per Home Assistant user.</div>
+          <h2>Signed-In Home Assistant User</h2>
+          <div class="muted" id="ha-user-meta">Linked automatically to your signed-in Home Assistant account.</div>
           <form id="user-profile-form">
             <div class="row-2">
               <div>
@@ -2665,27 +2912,28 @@ def ui() -> str:
             </div>
             <label>Primary Fitness Goal</label>
             <input id="u-goal" placeholder="e.g. Build strength & improve 2.5k run time" />
-            <button type="submit">Save User Profile</button>
+            <button type="submit">Save Profile</button>
           </form>
           <div class="muted" id="user-save-msg" style="margin-top: 6px;"></div>
 
           <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
-            <h3>Add Local / HA User Profile</h3>
-            <div class="row-3">
-              <input id="new-u-id" placeholder="User ID (e.g. alex)" />
-              <input id="new-u-name" placeholder="Name (e.g. Alex)" />
-              <select id="new-u-gender">
-                <option value="male">Male</option>
-                <option value="female">Female</option>
-              </select>
+            <h3>Home Assistant Events &amp; Automations</h3>
+            <div class="muted" style="line-height: 1.55;">
+              Health Assistant emits Home Assistant events you can trigger on in automations:<br/>
+              • <code class="inline">health_assistant_workout_started</code><br/>
+              • <code class="inline">health_assistant_workout_ended</code><br/>
+              • <code class="inline">health_assistant_set_completed</code><br/>
+              • <code class="inline">health_assistant_rest_started</code> / <code class="inline">health_assistant_rest_finished</code><br/>
+              • <code class="inline">health_assistant_plan_created</code> / <code class="inline">health_assistant_food_logged</code>
             </div>
-            <button type="button" class="secondary" onclick="createNewUserProfile()">+ Add User Profile</button>
+            <button type="button" class="secondary" onclick="testEmitEvent()">Fire Test HA Event</button>
+            <div class="muted" id="ha-event-msg" style="margin-top: 6px;"></div>
           </div>
         </div>
 
         <div class="card">
-          <h2>Entity Assignments (Current User)</h2>
-          <div class="muted">Each user can map their own watch heart rate, scale weight, and health entities.</div>
+          <h2>Entity Assignments</h2>
+          <div class="muted">Map your Home Assistant sensors to your signed-in profile.</div>
           <div id="entity-inputs"></div>
           <button type="button" onclick="saveEntities()">Save Entity Mappings</button>
           <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
@@ -2716,8 +2964,7 @@ def ui() -> str:
   </div>
 
   <script>
-    let activeUser = { ha_user_id: "default", display_name: "Default Athlete", gender: "male", dob: "", height_cm: 0, goal: "" };
-    let allUsers = [];
+    let activeUser = { ha_user_id: "default", display_name: "Home Assistant User", gender: "male", dob: "", height_cm: 0, goal: "", has_avatar: false };
     let conversationId = null;
     let configuredEntities = [];
     let equipmentInventory = [];
@@ -2734,12 +2981,7 @@ def ui() -> str:
     let restRemaining = 0;
     let restInterval = null;
 
-    function apiFetch(url, options = {}) {
-      const headers = Object.assign({}, options.headers || {}, {
-        "X-HA-User-Id": activeUser.ha_user_id || "default",
-      });
-      return fetch(url, Object.assign({}, options, { headers }));
-    }
+    const HEART_SVG = `<span class="heart-pulse" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></span>`;
 
     function switchTab(tabName) {
       ["dashboard", "builder", "live", "food", "settings"].forEach(t => {
@@ -2750,21 +2992,55 @@ def ui() -> str:
       if (tabName === "live") renderLiveBodyMap();
     }
 
-    // ---------- Anatomical Male & Female Muscle SVG Renderer ----------
+    function emitHaEvent(eventType, data = {}) {
+      fetch("api/ha/event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ event_type: eventType, data }),
+      }).catch(() => {});
+    }
+
+    async function testEmitEvent() {
+      const msg = document.getElementById("ha-event-msg");
+      const res = await fetch("api/ha/event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ event_type: "health_assistant_test", data: { status: "ok" } }),
+      });
+      const out = await res.json();
+      msg.textContent = out.fired
+        ? "Fired event 'health_assistant_test' to Home Assistant!"
+        : `Could not fire event: ${out.error || out.reason || "error"}`;
+    }
+
+    // ---------- Granular Anatomical Male & Female Muscle SVG Renderer ----------
     function normalizeMuscle(name) {
       const s = String(name || "").trim().toLowerCase();
+      if (s.includes("upper chest") || s.includes("incline")) return "upper_chest";
       if (s.includes("chest") || s.includes("pec")) return "chest";
-      if (s.includes("shoulder") || s.includes("delt")) return "shoulders";
+      if (s.includes("front delt") || s.includes("anterior delt")) return "front_delts";
+      if (s.includes("side delt") || s.includes("lateral delt") || s.includes("shoulder")) return "side_delts";
+      if (s.includes("rear delt") || s.includes("posterior delt")) return "rear_delts";
+      if (s.includes("trap")) return "traps";
+      if (s.includes("lat")) return "lats";
+      if (s.includes("lower back") || s.includes("erector")) return "lower_back";
+      if (s.includes("upper back") || s.includes("rhomboid") || s.includes("back")) return "upper_back";
       if (s.includes("bicep")) return "biceps";
       if (s.includes("tricep")) return "triceps";
       if (s.includes("forearm") || s.includes("grip")) return "forearms";
-      if (s.includes("core") || s.includes("ab") || s.includes("oblique")) return "core";
+      if (s.includes("oblique")) return "obliques";
+      if (s.includes("ab") || s.includes("core")) return "abs";
+      if (s.includes("hip flexor")) return "hip_flexors";
+      if (s.includes("adductor") || s.includes("inner thigh")) return "adductors";
       if (s.includes("quad")) return "quads";
       if (s.includes("hamstring") || s.includes("posterior")) return "hamstrings";
       if (s.includes("glute")) return "glutes";
       if (s.includes("calv") || s.includes("calf")) return "calves";
-      if (s.includes("back") || s.includes("lat") || s.includes("trap")) return "back";
       return "";
+    }
+
+    function formatMuscleLabel(code) {
+      return code.split("_").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
     }
 
     function buildAnatomicalSvg(gender, primarySet, workoutSet, secondarySet) {
@@ -2776,70 +3052,134 @@ def ui() -> str:
         return "muscle-base";
       };
 
-      // Clean dark silhouette + segmented anatomical muscle regions (Front + Back side-by-side)
-      const shoulderW = isFemale ? 16 : 21;
-      const waistW = isFemale ? 15 : 19;
-      const hipW = isFemale ? 24 : 20;
+      // Organic, sculpted front & back anatomical proportions (male vs female)
+      const sOff = isFemale ? 17 : 22;   // shoulder offset from center
+      const wOff = isFemale ? 12.5 : 16.5; // waist half-width
+      const hOff = isFemale ? 21 : 17.5; // hip half-width
+      const armW = isFemale ? 5.2 : 6.8;
 
       return `
-      <svg class="body-svg" viewBox="0 0 260 270" xmlns="http://www.w3.org/2000/svg">
-        <text x="68" y="14" text-anchor="middle" fill="#9ca3af" font-size="9" font-weight="600">FRONT</text>
-        <text x="192" y="14" text-anchor="middle" fill="#9ca3af" font-size="9" font-weight="600">BACK</text>
+      <svg class="body-svg" viewBox="0 0 280 286" xmlns="http://www.w3.org/2000/svg">
+        <text x="72" y="14" text-anchor="middle" fill="#9ca3af" font-size="9.5" font-weight="600" letter-spacing="0.06em">FRONT</text>
+        <text x="208" y="14" text-anchor="middle" fill="#9ca3af" font-size="9.5" font-weight="600" letter-spacing="0.06em">BACK</text>
 
-        <!-- FRONT SILHOUETTE -->
-        <circle cx="68" cy="34" r="13" fill="#2c323d" />
-        <path d="M61 46 L75 46 L78 56 L58 56 Z" fill="#2c323d" />
-        <!-- Shoulders (Front) -->
-        <ellipse cx="${68 - shoulderW - 4}" cy="64" rx="${isFemale ? 7 : 9}" ry="11" class="${cls("shoulders")}" />
-        <ellipse cx="${68 + shoulderW + 4}" cy="64" rx="${isFemale ? 7 : 9}" ry="11" class="${cls("shoulders")}" />
-        <!-- Chest -->
-        <path d="M${68 - shoulderW} 56 Q68 62 ${68 + shoulderW} 56 L${68 + waistW + 2} 82 Q68 86 ${68 - waistW - 2} 82 Z" class="${cls("chest")}" />
-        <!-- Core / Abs -->
-        <path d="M${68 - waistW} 83 L${68 + waistW} 83 L${68 + waistW - 1} 126 L${68 - waistW + 1} 126 Z" class="${cls("core")}" />
-        <line x1="68" y1="84" x2="68" y2="125" stroke="#1a1e25" stroke-width="1.3" />
-        <line x1="${68 - waistW + 1}" y1="97" x2="${68 + waistW - 1}" y2="97" stroke="#1a1e25" stroke-width="1.2" />
-        <line x1="${68 - waistW + 1}" y1="111" x2="${68 + waistW - 1}" y2="111" stroke="#1a1e25" stroke-width="1.2" />
+        <!-- ==================== FRONT VIEW (cx = 72) ==================== -->
+        <!-- Head, Neck & Body Base Silhouette -->
+        <ellipse cx="72" cy="34" rx="${isFemale ? 10.5 : 11.5}" ry="13.5" class="body-frame" />
+        <path d="M65 46 C65 51, 61 54, 54 57 L90 57 C83 54, 79 51, 79 46 Z" class="body-frame" />
+        <!-- Pelvis & Knees Base -->
+        <path d="M${72 - wOff} 131 L${72 + wOff} 131 L${72 + hOff} 150 L72 156 L${72 - hOff} 150 Z" class="body-frame" />
+        <ellipse cx="${72 - hOff + 7}" cy="204" rx="5.5" ry="6" class="body-frame" />
+        <ellipse cx="${72 + hOff - 7}" cy="204" rx="5.5" ry="6" class="body-frame" />
+        <!-- Hands & Feet -->
+        <ellipse cx="${72 - sOff - 14}" cy="144" rx="3.8" ry="6.5" class="body-frame" />
+        <ellipse cx="${72 + sOff + 14}" cy="144" rx="3.8" ry="6.5" class="body-frame" />
+        <path d="M${72 - hOff + 4} 262 L63 262 L61 271 L${72 - hOff + 2} 271 Z" class="body-frame" />
+        <path d="M81 262 L${72 + hOff - 4} 262 L${72 + hOff - 2} 271 L83 271 Z" class="body-frame" />
+
+        <!-- Upper Traps (Front) -->
+        <path d="M63 50 C59 53, 55 55, 52 57 L62 58 Z" class="${cls("traps")}" />
+        <path d="M81 50 C85 53, 89 55, 92 57 L82 58 Z" class="${cls("traps")}" />
+
+        <!-- Front Delts & Side Delts -->
+        <path d="M${72 - sOff + 3} 57 C${72 - sOff - 4} 57, ${72 - sOff - 7} 64, ${72 - sOff - 4} 73 C${72 - sOff + 1} 72, ${72 - sOff + 3} 65, ${72 - sOff + 3} 57 Z" class="${cls("side_delts")}" />
+        <path d="M${72 + sOff - 3} 57 C${72 + sOff + 4} 57, ${72 + sOff + 7} 64, ${72 + sOff + 4} 73 C${72 + sOff - 1} 72, ${72 + sOff - 3} 65, ${72 + sOff - 3} 57 Z" class="${cls("side_delts")}" />
+        <path d="M${72 - sOff + 3} 57 C${72 - sOff + 8} 58, ${72 - sOff + 9} 66, ${72 - sOff + 4} 73 C${72 - sOff + 1} 70, ${72 - sOff + 1} 62, ${72 - sOff + 3} 57 Z" class="${cls("front_delts")}" />
+        <path d="M${72 + sOff - 3} 57 C${72 + sOff - 8} 58, ${72 + sOff - 9} 66, ${72 + sOff - 4} 73 C${72 + sOff - 1} 70, ${72 + sOff - 1} 62, ${72 + sOff - 3} 57 Z" class="${cls("front_delts")}" />
+
+        <!-- Upper Chest (Clavicular Pec) -->
+        <path d="M62 58 L71 61 L71 67 L56 65 C57 61, 59 59, 62 58 Z" class="${cls("upper_chest")}" />
+        <path d="M82 58 L73 61 L73 67 L88 65 C87 61, 85 59, 82 58 Z" class="${cls("upper_chest")}" />
+
+        <!-- Mid/Lower Chest (Sternal Pec) -->
+        <path d="M56 65 L71 67 L71 82 C64 84, 57 81, 55 75 C54 71, 55 68, 56 65 Z" class="${cls("chest")}" />
+        <path d="M88 65 L73 67 L73 82 C80 84, 87 81, 89 75 C90 71, 89 68, 88 65 Z" class="${cls("chest")}" />
+
+        <!-- Abs (6-pack segmented) -->
+        <path d="M64 84 L71 84 L71 97 L63 97 Z" class="${cls("abs")}" />
+        <path d="M73 84 L80 84 L81 97 L73 97 Z" class="${cls("abs")}" />
+        <path d="M63 98 L71 98 L71 112 L63 112 Z" class="${cls("abs")}" />
+        <path d="M73 98 L81 98 L81 112 L73 112 Z" class="${cls("abs")}" />
+        <path d="M63 113 L71 113 L71 131 L65 131 Z" class="${cls("abs")}" />
+        <path d="M73 113 L81 113 L79 131 L73 131 Z" class="${cls("abs")}" />
+
+        <!-- Obliques -->
+        <path d="M56 81 L63 85 L62 128 L${72 - wOff} 129 C55 113, 55 96, 56 81 Z" class="${cls("obliques")}" />
+        <path d="M88 81 L81 85 L82 128 L${72 + wOff} 129 C89 113, 89 96, 88 81 Z" class="${cls("obliques")}" />
+
         <!-- Biceps -->
-        <ellipse cx="${68 - shoulderW - 7}" cy="88" rx="${isFemale ? 5.2 : 6.5}" ry="14" class="${cls("biceps")}" />
-        <ellipse cx="${68 + shoulderW + 7}" cy="88" rx="${isFemale ? 5.2 : 6.5}" ry="14" class="${cls("biceps")}" />
-        <!-- Forearms (Front) -->
-        <path d="M${68 - shoulderW - 11} 103 L${68 - shoulderW - 3} 103 L${68 - shoulderW - 6} 135 L${68 - shoulderW - 13} 135 Z" class="${cls("forearms")}" />
-        <path d="M${68 + shoulderW + 3} 103 L${68 + shoulderW + 11} 103 L${68 + shoulderW + 13} 135 L${68 + shoulderW + 6} 135 Z" class="${cls("forearms")}" />
-        <!-- Pelvis -->
-        <path d="M${68 - waistW} 127 L${68 + waistW} 127 L${68 + hipW} 142 L${68 - hipW} 142 Z" fill="#2c323d" />
-        <!-- Quads -->
-        <path d="M${68 - hipW + 2} 142 L66 142 L64 194 L${68 - hipW + 5} 194 Z" class="${cls("quads")}" />
-        <path d="M70 142 L${68 + hipW - 2} 142 L${68 + hipW - 5} 194 L72 194 Z" class="${cls("quads")}" />
-        <!-- Knees & Shins/Calves (Front) -->
-        <rect x="${68 - hipW + 6}" y="195" width="12" height="10" rx="3" fill="#2c323d" />
-        <rect x="72" y="195" width="12" height="10" rx="3" fill="#2c323d" />
-        <path d="M${68 - hipW + 6} 206 L63 206 L61 250 L${68 - hipW + 8} 250 Z" class="${cls("calves")}" />
-        <path d="M73 206 L${68 + hipW - 6} 206 L${68 + hipW - 8} 250 L75 250 Z" class="${cls("calves")}" />
+        <path d="M${72 - sOff - 5} 74 C${72 - sOff - 10} 82, ${72 - sOff - 11} 95, ${72 - sOff - 7} 105 L${72 - sOff - 1} 104 C${72 - sOff} 93, ${72 - sOff - 1} 81, ${72 - sOff - 5} 74 Z" class="${cls("biceps")}" />
+        <path d="M${72 + sOff + 5} 74 C${72 + sOff + 10} 82, ${72 + sOff + 11} 95, ${72 + sOff + 7} 105 L${72 + sOff + 1} 104 C${72 + sOff} 93, ${72 + sOff + 1} 81, ${72 + sOff + 5} 74 Z" class="${cls("biceps")}" />
 
-        <!-- BACK SILHOUETTE -->
-        <circle cx="192" cy="34" r="13" fill="#2c323d" />
-        <path d="M185 46 L199 46 L202 56 L182 56 Z" fill="#2c323d" />
-        <!-- Rear Shoulders -->
-        <ellipse cx="${192 - shoulderW - 4}" cy="64" rx="${isFemale ? 7 : 9}" ry="11" class="${cls("shoulders")}" />
-        <ellipse cx="${192 + shoulderW + 4}" cy="64" rx="${isFemale ? 7 : 9}" ry="11" class="${cls("shoulders")}" />
-        <!-- Back (Traps & Lats) -->
-        <path d="M183 54 L201 54 L${192 + shoulderW} 66 L${192 + waistW} 118 L${192 - waistW} 118 L${192 - shoulderW} 66 Z" class="${cls("back")}" />
-        <line x1="192" y1="56" x2="192" y2="118" stroke="#1a1e25" stroke-width="1.3" />
-        <!-- Triceps -->
-        <ellipse cx="${192 - shoulderW - 7}" cy="88" rx="${isFemale ? 5.2 : 6.5}" ry="14" class="${cls("triceps")}" />
-        <ellipse cx="${192 + shoulderW + 7}" cy="88" rx="${isFemale ? 5.2 : 6.5}" ry="14" class="${cls("triceps")}" />
+        <!-- Forearms (Front) -->
+        <path d="M${72 - sOff - 8} 106 L${72 - sOff - 1} 105 L${72 - sOff - 9} 138 L${72 - sOff - 15} 137 Z" class="${cls("forearms")}" />
+        <path d="M${72 + sOff + 8} 106 L${72 + sOff + 1} 105 L${72 + sOff + 9} 138 L${72 + sOff + 15} 137 Z" class="${cls("forearms")}" />
+
+        <!-- Hip Flexors -->
+        <path d="M${72 - hOff} 134 L63 145 L${72 - hOff + 2} 154 Z" class="${cls("hip_flexors")}" />
+        <path d="M${72 + hOff} 134 L81 145 L${72 + hOff - 2} 154 Z" class="${cls("hip_flexors")}" />
+
+        <!-- Quads (Sweep & Teardrop) -->
+        <path d="M${72 - hOff + 1} 151 L65 153 L64 198 L${72 - hOff + 4} 198 C${72 - hOff - 1} 182, ${72 - hOff - 1} 165, ${72 - hOff + 1} 151 Z" class="${cls("quads")}" />
+        <path d="M${72 + hOff - 1} 151 L79 153 L80 198 L${72 + hOff - 4} 198 C${72 + hOff + 1} 182, ${72 + hOff + 1} 165, ${72 + hOff - 1} 151 Z" class="${cls("quads")}" />
+
+        <!-- Adductors (Inner Thigh) -->
+        <path d="M65 153 L71 157 L68 194 L64 194 Z" class="${cls("adductors")}" />
+        <path d="M79 153 L73 157 L76 194 L80 194 Z" class="${cls("adductors")}" />
+
+        <!-- Calves (Front Tibialis / Gastrocnemius) -->
+        <path d="M${72 - hOff + 4} 211 L65 211 L64 261 L${72 - hOff + 6} 261 C${72 - hOff + 1} 242, ${72 - hOff + 1} 225, ${72 - hOff + 4} 211 Z" class="${cls("calves")}" />
+        <path d="M${72 + hOff - 4} 211 L79 211 L80 261 L${72 + hOff - 6} 261 C${72 + hOff - 1} 242, ${72 + hOff - 1} 225, ${72 + hOff - 4} 211 Z" class="${cls("calves")}" />
+
+
+        <!-- ==================== BACK VIEW (cx = 208) ==================== -->
+        <!-- Head, Neck & Base Silhouette -->
+        <ellipse cx="208" cy="34" rx="${isFemale ? 10.5 : 11.5}" ry="13.5" class="body-frame" />
+        <path d="M201 46 L215 46 L217 54 L199 54 Z" class="body-frame" />
+        <ellipse cx="${208 - hOff + 7}" cy="204" rx="5.5" ry="6" class="body-frame" />
+        <ellipse cx="${208 + hOff - 7}" cy="204" rx="5.5" ry="6" class="body-frame" />
+        <ellipse cx="${208 - sOff - 14}" cy="144" rx="3.8" ry="6.5" class="body-frame" />
+        <ellipse cx="${208 + sOff + 14}" cy="144" rx="3.8" ry="6.5" class="body-frame" />
+        <path d="M${208 - hOff + 4} 262 L199 262 L197 271 L${208 - hOff + 2} 271 Z" class="body-frame" />
+        <path d="M217 262 L${208 + hOff - 4} 262 L${208 + hOff - 2} 271 L219 271 Z" class="body-frame" />
+
+        <!-- Traps (Upper & Mid Diamond) -->
+        <path d="M201 49 L215 49 L224 60 L208 82 L192 60 Z" class="${cls("traps")}" />
+
+        <!-- Rear Delts -->
+        <path d="M${208 - sOff + 3} 57 C${208 - sOff - 5} 58, ${208 - sOff - 7} 66, ${208 - sOff - 3} 74 C${208 - sOff + 2} 72, ${208 - sOff + 4} 64, ${208 - sOff + 3} 57 Z" class="${cls("rear_delts")}" />
+        <path d="M${208 + sOff - 3} 57 C${208 + sOff + 5} 58, ${208 + sOff + 7} 66, ${208 + sOff + 3} 74 C${208 + sOff - 2} 72, ${208 + sOff - 4} 64, ${208 + sOff - 3} 57 Z" class="${cls("rear_delts")}" />
+
+        <!-- Upper Back (Rhomboids / Teres) -->
+        <path d="M192 61 L208 82 L208 94 L193 88 Z" class="${cls("upper_back")}" />
+        <path d="M224 61 L208 82 L208 94 L223 88 Z" class="${cls("upper_back")}" />
+
+        <!-- Lats (V-taper wings) -->
+        <path d="M191 74 L194 89 L203 114 L${208 - wOff} 118 C191 103, 189 88, 191 74 Z" class="${cls("lats")}" />
+        <path d="M225 74 L222 89 L213 114 L${208 + wOff} 118 C225 103, 227 88, 225 74 Z" class="${cls("lats")}" />
+
+        <!-- Lower Back (Erector Spinae) -->
+        <path d="M203 94 L213 94 L215 123 L201 123 Z" class="${cls("lower_back")}" />
+
+        <!-- Triceps (Horseshoe) -->
+        <path d="M${208 - sOff - 5} 74 C${208 - sOff - 10} 82, ${208 - sOff - 11} 96, ${208 - sOff - 7} 105 L${208 - sOff - 1} 104 C${208 - sOff} 93, ${208 - sOff - 1} 81, ${208 - sOff - 5} 74 Z" class="${cls("triceps")}" />
+        <path d="M${208 + sOff + 5} 74 C${208 + sOff + 10} 82, ${208 + sOff + 11} 96, ${208 + sOff + 7} 105 L${208 + sOff + 1} 104 C${208 + sOff} 93, ${208 + sOff + 1} 81, ${208 + sOff + 5} 74 Z" class="${cls("triceps")}" />
+
         <!-- Forearms (Back) -->
-        <path d="M${192 - shoulderW - 11} 103 L${192 - shoulderW - 3} 103 L${192 - shoulderW - 6} 135 L${192 - shoulderW - 13} 135 Z" class="${cls("forearms")}" />
-        <path d="M${192 + shoulderW + 3} 103 L${192 + shoulderW + 11} 103 L${192 + shoulderW + 13} 135 L${192 + shoulderW + 6} 135 Z" class="${cls("forearms")}" />
-        <!-- Glutes -->
-        <path d="M${192 - waistW} 119 L192 119 L192 146 L${192 - hipW} 144 Z" class="${cls("glutes")}" />
-        <path d="M192 119 L${192 + waistW} 119 L${192 + hipW} 144 L192 146 Z" class="${cls("glutes")}" />
+        <path d="M${208 - sOff - 8} 106 L${208 - sOff - 1} 105 L${208 - sOff - 9} 138 L${208 - sOff - 15} 137 Z" class="${cls("forearms")}" />
+        <path d="M${208 + sOff + 8} 106 L${208 + sOff + 1} 105 L${208 + sOff + 9} 138 L${208 + sOff + 15} 137 Z" class="${cls("forearms")}" />
+
+        <!-- Glutes (Sculpted) -->
+        <path d="M${208 - wOff} 122 L207 123 L207 152 C199 154, ${208 - hOff - 1} 148, ${208 - hOff} 137 Z" class="${cls("glutes")}" />
+        <path d="M${208 + wOff} 122 L209 123 L209 152 C217 154, ${208 + hOff + 1} 148, ${208 + hOff} 137 Z" class="${cls("glutes")}" />
+
         <!-- Hamstrings -->
-        <path d="M${192 - hipW + 2} 146 L190 146 L188 194 L${192 - hipW + 5} 194 Z" class="${cls("hamstrings")}" />
-        <path d="M194 146 L${192 + hipW - 2} 146 L${192 + hipW - 5} 194 L196 194 Z" class="${cls("hamstrings")}" />
-        <!-- Calves (Back) -->
-        <path d="M${192 - hipW + 5} 200 L188 200 L186 250 L${192 - hipW + 8} 250 Z" class="${cls("calves")}" />
-        <path d="M196 200 L${192 + hipW - 5} 200 L${192 + hipW - 8} 250 L198 250 Z" class="${cls("calves")}" />
+        <path d="M${208 - hOff + 1} 150 L206 153 L205 198 L${208 - hOff + 4} 198 C${208 - hOff} 182, ${208 - hOff} 165, ${208 - hOff + 1} 150 Z" class="${cls("hamstrings")}" />
+        <path d="M${208 + hOff - 1} 150 L210 153 L211 198 L${208 + hOff - 4} 198 C${208 + hOff} 182, ${208 + hOff} 165, ${208 + hOff - 1} 150 Z" class="${cls("hamstrings")}" />
+
+        <!-- Calves (Gastrocnemius Diamond) -->
+        <path d="M${208 - hOff + 4} 210 L205 210 L203 261 L${208 - hOff + 6} 261 C${208 - hOff} 241, ${208 - hOff} 224, ${208 - hOff + 4} 210 Z" class="${cls("calves")}" />
+        <path d="M${208 + hOff - 4} 210 L211 210 L213 261 L${208 + hOff - 6} 261 C${208 + hOff} 241, ${208 + hOff} 224, ${208 + hOff - 4} 210 Z" class="${cls("calves")}" />
       </svg>`;
     }
 
@@ -2878,7 +3218,7 @@ def ui() -> str:
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
       document.getElementById("builder-muscle-summary").textContent = allMuscles.length
-        ? "Targeted: " + allMuscles.map(m => m.charAt(0).toUpperCase() + m.slice(1)).join(", ")
+        ? "Targeted: " + allMuscles.map(formatMuscleLabel).join(", ")
         : "Select an exercise to preview targeted muscles.";
     }
 
@@ -2912,58 +3252,54 @@ def ui() -> str:
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
       document.getElementById("live-muscle-summary").textContent = allMuscles.length
-        ? "Active Session Muscles: " + allMuscles.map(m => m.charAt(0).toUpperCase() + m.slice(1)).join(", ")
+        ? "Active Session Muscles: " + allMuscles.map(formatMuscleLabel).join(", ")
         : "Load a plan or add exercises to highlight trained muscles.";
     }
 
-    // ---------- Users Management ----------
-    async function loadUsers(preserveCurrent = false) {
-      const res = await apiFetch("api/users");
-      const data = await res.json();
-      allUsers = data.users || [];
-      if (!preserveCurrent || !allUsers.some(u => u.ha_user_id === activeUser.ha_user_id)) {
-        activeUser = data.active_user || allUsers[0] || activeUser;
+    // ---------- Signed-In Home Assistant User ----------
+    function renderUserHeaderBadge() {
+      document.getElementById("signed-in-user-name").textContent = activeUser.display_name || "Home Assistant User";
+      const avatarWrap = document.getElementById("user-avatar-wrap");
+      const initials = (activeUser.display_name || "HA")
+        .split(" ")
+        .map(w => w[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase();
+
+      if (activeUser.has_avatar) {
+        const img = document.createElement("img");
+        img.src = `api/me/avatar?ts=${Date.now()}`;
+        img.alt = activeUser.display_name || "Profile";
+        img.style.width = "100%";
+        img.style.height = "100%";
+        img.style.objectFit = "cover";
+        img.onerror = () => {
+          avatarWrap.textContent = initials || "HA";
+        };
+        avatarWrap.innerHTML = "";
+        avatarWrap.appendChild(img);
       } else {
-        activeUser = allUsers.find(u => u.ha_user_id === activeUser.ha_user_id) || activeUser;
+        avatarWrap.textContent = initials || "HA";
       }
-
-      const sel = document.getElementById("active-user-select");
-      sel.innerHTML = allUsers.map(u =>
-        `<option value="${u.ha_user_id}">${u.display_name}</option>`
-      ).join("");
-      sel.value = activeUser.ha_user_id;
-
-      populateUserProfileForm();
-      renderBuilderBodyMap();
-      renderLiveBodyMap();
     }
 
-    function populateUserProfileForm() {
+    async function loadSignedInUser() {
+      const res = await fetch("api/me");
+      activeUser = await res.json();
+      renderUserHeaderBadge();
+
       document.getElementById("u-name").value = activeUser.display_name || "";
       document.getElementById("u-gender").value = activeUser.gender || "male";
       document.getElementById("u-dob").value = activeUser.dob || "";
       document.getElementById("u-height").value = activeUser.height_cm || "";
       document.getElementById("u-goal").value = activeUser.goal || "";
-    }
 
-    async function onSwitchUser() {
-      const chosenId = document.getElementById("active-user-select").value;
-      const found = allUsers.find(u => u.ha_user_id === chosenId);
-      if (found) {
-        activeUser = found;
-        populateUserProfileForm();
-        conversationId = null;
-        await reloadUserScopedData();
-      }
-    }
+      const metaEl = document.getElementById("ha-user-meta");
+      metaEl.textContent = activeUser.person_entity
+        ? `Linked to ${activeUser.person_entity} (${activeUser.ha_user_id})`
+        : `Home Assistant User ID: ${activeUser.ha_user_id}`;
 
-    async function reloadUserScopedData() {
-      await loadEntities();
-      await loadEquipmentAndLibrary();
-      await loadTemplates();
-      await refreshAll();
-      await loadFood();
-      await loadWorkouts();
       renderBuilderBodyMap();
       renderLiveBodyMap();
     }
@@ -2971,47 +3307,28 @@ def ui() -> str:
     document.getElementById("user-profile-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const body = {
-        ha_user_id: activeUser.ha_user_id,
         display_name: document.getElementById("u-name").value.trim(),
-        ha_username: activeUser.ha_username || "",
         gender: document.getElementById("u-gender").value,
         dob: document.getElementById("u-dob").value,
         height_cm: Number(document.getElementById("u-height").value || 0),
         goal: document.getElementById("u-goal").value.trim(),
       };
-      const res = await apiFetch("api/users", {
-        method: "POST",
+      const res = await fetch("api/me", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       const msg = document.getElementById("user-save-msg");
       if (res.ok) {
         activeUser = await res.json();
-        await loadUsers(true);
-        msg.textContent = "User profile saved.";
+        renderUserHeaderBadge();
+        renderBuilderBodyMap();
+        renderLiveBodyMap();
+        msg.textContent = "Profile saved.";
       } else {
         msg.textContent = "Failed to save profile.";
       }
     });
-
-    async function createNewUserProfile() {
-      const uid = document.getElementById("new-u-id").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-      const name = document.getElementById("new-u-name").value.trim();
-      const gender = document.getElementById("new-u-gender").value;
-      if (!uid || !name) return;
-      const res = await apiFetch("api/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ha_user_id: uid, display_name: name, gender }),
-      });
-      if (res.ok) {
-        activeUser = await res.json();
-        document.getElementById("new-u-id").value = "";
-        document.getElementById("new-u-name").value = "";
-        await loadUsers(true);
-        await reloadUserScopedData();
-      }
-    }
 
     // ---------- Client-side Plate Calculator ----------
     function calcPlatesClient(targetWeight, barWeight) {
@@ -3051,8 +3368,8 @@ def ui() -> str:
     // ---------- Equipment, Plates & Exercise Library ----------
     async function loadEquipmentAndLibrary() {
       const [eqRes, exRes] = await Promise.all([
-        apiFetch("api/equipment"),
-        apiFetch("api/exercises"),
+        fetch("api/equipment"),
+        fetch("api/exercises"),
       ]);
       const eqData = await eqRes.json();
       equipmentInventory = eqData.equipment || [];
@@ -3175,7 +3492,7 @@ def ui() -> str:
         category: document.getElementById("eq-cat").value.trim(),
         bar_weight: Number(document.getElementById("eq-bar").value || 0),
       };
-      const res = await apiFetch("api/equipment", {
+      const res = await fetch("api/equipment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3188,7 +3505,7 @@ def ui() -> str:
     });
 
     async function deleteEquipment(id) {
-      await apiFetch(`api/equipment/${id}`, { method: "DELETE" });
+      await fetch(`api/equipment/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
 
@@ -3199,7 +3516,7 @@ def ui() -> str:
         quantity: Number(document.getElementById("pl-qty").value),
         unit: document.getElementById("pl-unit").value,
       };
-      const res = await apiFetch("api/plates", {
+      const res = await fetch("api/plates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3213,7 +3530,7 @@ def ui() -> str:
     });
 
     async function deletePlate(id) {
-      await apiFetch(`api/plates/${id}`, { method: "DELETE" });
+      await fetch(`api/plates/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
       await loadTemplates();
     }
@@ -3231,7 +3548,7 @@ def ui() -> str:
         default_rest_sec: Number(document.getElementById("ex-rest").value || 90),
         equipment_required: checkedEq,
       };
-      const res = await apiFetch("api/exercises", {
+      const res = await fetch("api/exercises", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3244,7 +3561,7 @@ def ui() -> str:
     });
 
     async function deleteExercise(id) {
-      await apiFetch(`api/exercises/${id}`, { method: "DELETE" });
+      await fetch(`api/exercises/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
 
@@ -3342,7 +3659,7 @@ def ui() -> str:
           rest_sec: d.rest_sec,
         })),
       };
-      const res = await apiFetch("api/templates", {
+      const res = await fetch("api/templates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3370,7 +3687,7 @@ def ui() -> str:
         return;
       }
       msg.textContent = "Generating and saving plan...";
-      const res = await apiFetch("api/coach/generate-plan", {
+      const res = await fetch("api/coach/generate-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ goal, split_tag: splitTag, save_to_db: true }),
@@ -3386,7 +3703,7 @@ def ui() -> str:
     }
 
     async function loadTemplates() {
-      const res = await apiFetch("api/templates");
+      const res = await fetch("api/templates");
       savedTemplates = await res.json();
 
       const liveSel = document.getElementById("live-plan-select");
@@ -3431,7 +3748,7 @@ def ui() -> str:
     }
 
     async function deleteTemplate(tplId) {
-      await apiFetch(`api/templates/${tplId}`, { method: "DELETE" });
+      await fetch(`api/templates/${tplId}`, { method: "DELETE" });
       await loadTemplates();
     }
 
@@ -3471,6 +3788,11 @@ def ui() -> str:
       renderLiveBlocks();
       renderLiveBodyMap();
       switchTab("live");
+      emitHaEvent("health_assistant_workout_started", {
+        title: tpl.name,
+        template_id: tpl.id,
+        exercises_count: liveBlocks.length,
+      });
     }
 
     function loadSelectedPlanIntoLive() {
@@ -3482,6 +3804,7 @@ def ui() -> str:
       const id = Number(document.getElementById("live-add-ex-select").value);
       const ex = exerciseLibrary.find(e => e.id === id);
       if (!ex) return;
+      const wasEmpty = liveBlocks.length === 0;
       const setsCount = Number(document.getElementById("live-add-sets").value || 3);
       const reps = Number(document.getElementById("live-add-reps").value || 10);
       const weight = Number(document.getElementById("live-add-weight").value || 0);
@@ -3511,6 +3834,13 @@ def ui() -> str:
       liveFocusedBlockIdx = liveBlocks.length - 1;
       renderLiveBlocks();
       renderLiveBodyMap();
+      if (wasEmpty) {
+        const title = document.getElementById("live-session-title").value.trim() || "Live Workout Session";
+        emitHaEvent("health_assistant_workout_started", {
+          title,
+          exercises_count: liveBlocks.length,
+        });
+      }
     }
 
     function focusLiveBlock(idx) {
@@ -3553,12 +3883,21 @@ def ui() -> str:
     }
 
     function toggleLiveSetComplete(blockIdx, setIdx, checked) {
-      const s = liveBlocks[blockIdx]?.sets[setIdx];
+      const blk = liveBlocks[blockIdx];
+      const s = blk?.sets[setIdx];
       if (!s) return;
       s.completed = checked;
       liveFocusedBlockIdx = blockIdx;
-      if (checked && s.rest_sec > 0) {
-        startRestTimer(s.rest_sec);
+      if (checked) {
+        emitHaEvent("health_assistant_set_completed", {
+          exercise_name: blk.exercise_name,
+          set_number: s.set_number,
+          actual_weight: s.actual_weight,
+          actual_reps: s.actual_reps,
+        });
+        if (s.rest_sec > 0) {
+          startRestTimer(s.rest_sec, blk.exercise_name);
+        }
       }
       renderLiveBlocks();
       renderLiveBodyMap();
@@ -3620,16 +3959,23 @@ def ui() -> str:
         `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
     }
 
-    function startRestTimer(seconds) {
+    function startRestTimer(seconds, exerciseName = "") {
       stopRestTimer();
       restRemaining = seconds;
       updateTimerDisplay();
+      emitHaEvent("health_assistant_rest_started", {
+        duration_sec: seconds,
+        exercise_name: exerciseName,
+      });
       restInterval = setInterval(() => {
         restRemaining -= 1;
         updateTimerDisplay();
         if (restRemaining <= 0) {
           stopRestTimer();
           document.getElementById("rest-timer-display").textContent = "GO!";
+          emitHaEvent("health_assistant_rest_finished", {
+            exercise_name: exerciseName,
+          });
         }
       }, 1000);
     }
@@ -3678,7 +4024,7 @@ def ui() -> str:
         extra_entities: extraRaw.split(",").map(s => s.trim()).filter(Boolean),
         sets: allSets,
       };
-      const res = await apiFetch("api/workouts", {
+      const res = await fetch("api/workouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3745,7 +4091,7 @@ def ui() -> str:
     }
 
     async function loadEntities() {
-      const res = await apiFetch("api/entities");
+      const res = await fetch("api/entities");
       const list = await res.json();
       renderEntityForm(list);
     }
@@ -3756,7 +4102,7 @@ def ui() -> str:
       inputs.forEach(inp => {
         entities[inp.dataset.metricKey] = inp.value.trim();
       });
-      const res = await apiFetch("api/entities", {
+      const res = await fetch("api/entities", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entities }),
@@ -3780,7 +4126,7 @@ def ui() -> str:
         unit_hint: document.getElementById("cm-unit").value.trim(),
         entity_id: document.getElementById("cm-entity").value.trim(),
       };
-      const res = await apiFetch("api/entities/custom", {
+      const res = await fetch("api/entities/custom", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -3799,7 +4145,7 @@ def ui() -> str:
     });
 
     async function deleteCustomMetric(metricKey) {
-      const res = await apiFetch(`api/entities/${encodeURIComponent(metricKey)}`, {
+      const res = await fetch(`api/entities/${encodeURIComponent(metricKey)}`, {
         method: "DELETE",
       });
       if (res.ok) {
@@ -3819,10 +4165,11 @@ def ui() -> str:
         } else if (m.numeric !== null && m.numeric !== undefined) {
           displayVal = `${m.numeric}${m.unit ? " " + m.unit : ""}`;
         }
+        const iconHtml = key === "live_hr" ? HEART_SVG : "";
         return `
           <div class="stat-box">
             <div class="stat-label">${m.label}</div>
-            <div class="stat-val">${displayVal}</div>
+            <div class="stat-val">${iconHtml}<span>${displayVal}</span></div>
           </div>
         `;
       }).join("");
@@ -3890,8 +4237,8 @@ def ui() -> str:
 
     async function loadCharts() {
       const [liveRes, restRes] = await Promise.all([
-        apiFetch("api/history/live_hr?limit=40"),
-        apiFetch("api/history/resting_hr?limit=40"),
+        fetch("api/history/live_hr?limit=40"),
+        fetch("api/history/resting_hr?limit=40"),
       ]);
       const [livePts, restPts] = await Promise.all([liveRes.json(), restRes.json()]);
       drawLineSeries(document.getElementById("hr-chart"), [
@@ -3900,7 +4247,7 @@ def ui() -> str:
       ]);
 
       const metricKey = document.getElementById("trend-metric").value || "weight";
-      const mRes = await apiFetch(`api/history/${encodeURIComponent(metricKey)}?limit=40`);
+      const mRes = await fetch(`api/history/${encodeURIComponent(metricKey)}?limit=40`);
       const mPts = await mRes.json();
       drawLineSeries(document.getElementById("metric-chart"), [
         { points: mPts, color: "#f97316" },
@@ -3912,7 +4259,7 @@ def ui() -> str:
       const raw = document.getElementById("manual-val").value;
       const val = Number(raw);
       if (raw === "" || Number.isNaN(val)) return;
-      await apiFetch("api/history/manual", {
+      await fetch("api/history/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ metric_key: metricKey, value: val }),
@@ -3962,7 +4309,7 @@ def ui() -> str:
     }
 
     async function loadFood() {
-      const res = await apiFetch("api/food");
+      const res = await fetch("api/food");
       const data = await res.json();
       renderNutrition(data);
     }
@@ -3984,7 +4331,7 @@ def ui() -> str:
         vitamin_d_mcg: Number(document.getElementById("f-vitd").value || 0),
         notes: document.getElementById("f-notes").value.trim(),
       };
-      const res = await apiFetch("api/food", {
+      const res = await fetch("api/food", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -4000,7 +4347,7 @@ def ui() -> str:
     });
 
     async function deleteFood(id) {
-      const res = await apiFetch(`api/food/${id}`, { method: "DELETE" });
+      const res = await fetch(`api/food/${id}`, { method: "DELETE" });
       if (res.ok) {
         await loadFood();
       }
@@ -4009,7 +4356,7 @@ def ui() -> str:
     async function refreshTelemetry() {
       const statusEl = document.getElementById("sync-status");
       try {
-        const res = await apiFetch("api/telemetry?record=true");
+        const res = await fetch("api/telemetry?record=true");
         const data = await res.json();
         renderStatsGrid(data.metrics || {}, data.ordered_keys || []);
         const bpm = data.hr_bpm;
@@ -4037,7 +4384,7 @@ def ui() -> str:
     }
 
     async function loadWorkouts() {
-      const res = await apiFetch("api/workouts");
+      const res = await fetch("api/workouts");
       const items = await res.json();
       const el = document.getElementById("workout-list");
       if (!items.length) {
@@ -4062,7 +4409,7 @@ def ui() -> str:
       if (!prompt) return;
       const box = document.getElementById("coach-reply");
       box.textContent = "Thinking...";
-      const res = await apiFetch("api/coach", {
+      const res = await fetch("api/coach", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt, conversation_id: conversationId }),
@@ -4077,10 +4424,15 @@ def ui() -> str:
     }
 
     (async () => {
-      await loadUsers(false);
-      await reloadUserScopedData();
+      await loadSignedInUser();
+      await loadEntities();
+      await loadEquipmentAndLibrary();
+      await loadTemplates();
       renderDraftExercises();
       renderLiveBlocks();
+      await refreshAll();
+      await loadFood();
+      await loadWorkouts();
       setInterval(refreshAll, 15000);
     })();
   </script>
