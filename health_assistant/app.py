@@ -23,13 +23,72 @@ CONVERSATION_AGENT = (
 DEFAULT_ENTITIES: dict[str, str] = {
     "live_hr": os.environ.get("HR_ENTITY") or "sensor.pixel_watch_heart_rate",
     "resting_hr": "",
+    "hrv": "",
+    "sleep_hours": "",
+    "steps": "",
+    "active_calories": "",
     "weight": "",
     "body_fat": "",
 }
 if DEFAULT_ENTITIES["live_hr"] == "null":
     DEFAULT_ENTITIES["live_hr"] = "sensor.pixel_watch_heart_rate"
 
-BUILTIN_KEYS = {"live_hr", "resting_hr", "weight", "body_fat"}
+BUILTIN_KEYS = {
+    "live_hr",
+    "resting_hr",
+    "hrv",
+    "sleep_hours",
+    "steps",
+    "active_calories",
+    "weight",
+    "body_fat",
+}
+
+ALL_20_MUSCLES = [
+    ("chest", "Chest"),
+    ("upper_chest", "Upper Chest"),
+    ("front_delts", "Front Delts"),
+    ("side_delts", "Side Delts"),
+    ("rear_delts", "Rear Delts"),
+    ("traps", "Traps"),
+    ("lats", "Lats"),
+    ("upper_back", "Upper Back"),
+    ("lower_back", "Lower Back"),
+    ("biceps", "Biceps"),
+    ("triceps", "Triceps"),
+    ("forearms", "Forearms"),
+    ("abs", "Abs"),
+    ("obliques", "Obliques"),
+    ("hip_flexors", "Hip Flexors"),
+    ("quads", "Quads"),
+    ("hamstrings", "Hamstrings"),
+    ("glutes", "Glutes"),
+    ("adductors", "Adductors"),
+    ("calves", "Calves"),
+]
+
+DEFAULT_RECOVERY_HOURS: dict[str, int] = {
+    "chest": 48,
+    "upper_chest": 48,
+    "front_delts": 48,
+    "side_delts": 36,
+    "rear_delts": 48,
+    "traps": 48,
+    "lats": 48,
+    "upper_back": 48,
+    "lower_back": 72,
+    "biceps": 36,
+    "triceps": 36,
+    "forearms": 36,
+    "abs": 48,
+    "obliques": 48,
+    "hip_flexors": 36,
+    "quads": 72,
+    "hamstrings": 72,
+    "glutes": 72,
+    "adductors": 36,
+    "calves": 36,
+}
 
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -68,12 +127,27 @@ def init_db() -> None:
                 dob TEXT DEFAULT '',
                 height_cm REAL DEFAULT 0,
                 goal TEXT DEFAULT '',
+                calorie_target REAL DEFAULT 2400,
+                protein_target REAL DEFAULT 160,
                 created_at TEXT NOT NULL
             )
             """
         )
         ensure_column(conn, "ha_users", "person_entity", "TEXT DEFAULT ''")
         ensure_column(conn, "ha_users", "avatar_path", "TEXT DEFAULT ''")
+        ensure_column(conn, "ha_users", "calorie_target", "REAL DEFAULT 2400")
+        ensure_column(conn, "ha_users", "protein_target", "REAL DEFAULT 160")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS muscle_recovery_hours (
+                ha_user_id TEXT NOT NULL DEFAULT 'default',
+                muscle_key TEXT NOT NULL,
+                recovery_hours INTEGER NOT NULL DEFAULT 48,
+                PRIMARY KEY (ha_user_id, muscle_key)
+            )
+            """
+        )
 
         conn.execute(
             """
@@ -307,7 +381,7 @@ def init_db() -> None:
             """,
             (now_iso,),
         )
-        seed_user_entity_defaults(conn, "default")
+        seed_user_defaults(conn, "default")
 
         eq_count = conn.execute("SELECT COUNT(*) AS c FROM gym_equipment").fetchone()["c"]
         if eq_count == 0:
@@ -370,10 +444,14 @@ def init_db() -> None:
         conn.commit()
 
 
-def seed_user_entity_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
+def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
     defaults = [
         (ha_user_id, "live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
         (ha_user_id, "resting_hr", "Resting Heart Rate", "", "bpm", 0),
+        (ha_user_id, "hrv", "HRV", "", "ms", 0),
+        (ha_user_id, "sleep_hours", "Sleep Duration", "", "h", 0),
+        (ha_user_id, "steps", "Daily Steps", "", "steps", 0),
+        (ha_user_id, "active_calories", "Active Calories", "", "kcal", 0),
         (ha_user_id, "weight", "Body Weight", "", "kg", 0),
         (ha_user_id, "body_fat", "Body Fat", "", "%", 0),
     ]
@@ -385,6 +463,16 @@ def seed_user_entity_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (uid, metric_key, label, (entity_id or "").strip(), unit_hint, is_custom),
+        )
+
+    for m_key, _m_label in ALL_20_MUSCLES:
+        hrs = DEFAULT_RECOVERY_HOURS.get(m_key, 48)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO muscle_recovery_hours (ha_user_id, muscle_key, recovery_hours)
+            VALUES (?, ?, ?)
+            """,
+            (ha_user_id, m_key, hrs),
         )
 
 
@@ -597,7 +685,7 @@ def resolve_signed_in_user(
                 """,
                 (effective_id, effective_name, rem_name, person_entity, avatar_path, now_iso),
             )
-            seed_user_entity_defaults(conn, effective_id)
+            seed_user_defaults(conn, effective_id)
             conn.commit()
         else:
             new_display = rem_display or (matched_person["display_name"] if matched_person else existing["display_name"])
@@ -612,7 +700,7 @@ def resolve_signed_in_user(
                 """,
                 (new_display, rem_name, person_entity, avatar_path, effective_id),
             )
-            seed_user_entity_defaults(conn, effective_id)
+            seed_user_defaults(conn, effective_id)
             conn.commit()
 
         row = conn.execute(
@@ -644,7 +732,7 @@ def parse_int_or_none(state_val: Any) -> int | None:
 
 def get_configured_entities(ha_user_id: str) -> list[dict[str, Any]]:
     with get_conn() as conn:
-        seed_user_entity_defaults(conn, ha_user_id)
+        seed_user_defaults(conn, ha_user_id)
         conn.commit()
         rows = conn.execute(
             "SELECT metric_key, label, entity_id, unit_hint, is_custom "
@@ -774,6 +862,8 @@ class UserProfileUpdate(BaseModel):
     dob: str = Field(default="", max_length=20)
     height_cm: float = Field(default=0.0, ge=0, le=300)
     goal: str = Field(default="", max_length=300)
+    calorie_target: float = Field(default=2400.0, ge=500, le=15000)
+    protein_target: float = Field(default=160.0, ge=10, le=1000)
 
 
 class EntityConfigUpdate(BaseModel):
@@ -944,7 +1034,8 @@ def update_current_user(
         conn.execute(
             """
             UPDATE ha_users
-            SET display_name = ?, gender = ?, dob = ?, height_cm = ?, goal = ?
+            SET display_name = ?, gender = ?, dob = ?, height_cm = ?, goal = ?,
+                calorie_target = ?, protein_target = ?
             WHERE ha_user_id = ?
             """,
             (
@@ -953,6 +1044,8 @@ def update_current_user(
                 payload.dob.strip(),
                 float(payload.height_cm),
                 payload.goal.strip(),
+                float(payload.calorie_target),
+                float(payload.protein_target),
                 uid,
             ),
         )
@@ -1152,7 +1245,6 @@ def get_recovery_summary(
     x_remote_user_name: str | None = Header(default=None),
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    """Computes recently trained muscles over the last 72h / 7d for the dashboard recovery map."""
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     now_dt = datetime.now(timezone.utc)
@@ -1187,8 +1279,13 @@ def get_recovery_summary(
             (uid,),
         ).fetchone()
 
-    fatigued_primary: set[str] = set()   # Trained within last 48 hours
-    recovering_muscles: set[str] = set() # Trained 48h - 7d ago, or secondary within 48h
+        weekly_count_row = conn.execute(
+            "SELECT COUNT(*) AS c FROM workouts WHERE ha_user_id = ? AND created_at >= ?",
+            (uid, cutoff_7d),
+        ).fetchone()
+
+    fatigued_primary: set[str] = set()
+    recovering_muscles: set[str] = set()
     muscle_last_trained: dict[str, str] = {}
 
     for r in recent_rows:
@@ -1228,9 +1325,13 @@ def get_recovery_summary(
         except ValueError:
             days_since_last = 0
 
+    fresh_count = max(0, 20 - len(fatigued_primary) - len(recovering_only))
+
     return {
         "fatigued_muscles": sorted(fatigued_primary),
         "recovering_muscles": recovering_only,
+        "fresh_muscle_count": fresh_count,
+        "workouts_7d": int(weekly_count_row["c"] if weekly_count_row else 0),
         "muscle_last_trained": muscle_last_trained,
         "days_since_last_workout": days_since_last,
         "last_workout_title": last_workout_row["title"] if last_workout_row else None,
@@ -1351,7 +1452,7 @@ def create_custom_metric(
         if exists:
             raise HTTPException(
                 status_code=409,
-                detail=f"Metric key '{metric_key}' already exists for this user.",
+                detail=f"Metric key \x27{metric_key}\x27 already exists for this user.",
             )
         conn.execute(
             """
@@ -1883,7 +1984,14 @@ def list_food(
             (uid, f"{today_prefix}%"),
         ).fetchone()
     totals = {k: round(float(today_rows[k]), 1) for k in today_rows.keys()} if today_rows else {}
-    return {"entries": [dict(r) for r in rows], "today_totals": totals}
+    return {
+        "entries": [dict(r) for r in rows],
+        "today_totals": totals,
+        "targets": {
+            "calorie_target": float(user.get("calorie_target") or 2400),
+            "protein_target": float(user.get("protein_target") or 160),
+        },
+    }
 
 
 @app.post("/api/food")
@@ -2205,6 +2313,8 @@ def build_coach_context(user: dict[str, Any], include_recent_workouts: int = 5) 
             "age": user.get("age"),
             "height_cm": user.get("height_cm"),
             "goal": user.get("goal"),
+            "calorie_target": user.get("calorie_target"),
+            "protein_target": user.get("protein_target"),
         },
         "latest_metrics": latest_metrics,
         "saved_templates": templates,
@@ -2282,7 +2392,6 @@ def ask_coach(
     x_remote_user_name: str | None = Header(default=None),
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    """Chat with the AI Coach and execute structured in-app actions (create program & schedule on calendar, start live workout, log food)."""
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     context_payload = build_coach_context(user, req.include_recent_workouts)
@@ -2430,7 +2539,6 @@ def ask_coach(
                             "template_id": saved_tpl["id"],
                         })
                     else:
-                        # Fallback: pick today's scheduled template or most recent template
                         with get_conn() as conn:
                             today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                             row = conn.execute(
@@ -2464,7 +2572,6 @@ def ask_coach(
                     executed_actions.append({"type": "food_logged", "food_name": fname})
 
     except Exception:
-        # If the agent returned plain conversational prose instead of JSON, return it cleanly
         reply_text = speech
 
     return {
@@ -2707,7 +2814,7 @@ def ui() -> str:
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 10px;
       margin-top: 10px;
     }
@@ -2718,7 +2825,10 @@ def ui() -> str:
       padding: 10px;
     }
     .stat-label { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 5px; }
-    .stat-val { font-size: 1.3rem; font-weight: 700; margin-top: 4px; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .stat-val { font-size: 1.28rem; font-weight: 700; margin-top: 4px; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .stat-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+    .prog-track { width: 100%; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
+    .prog-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.25s ease; }
     @keyframes heartbeat {
       0%, 100% { transform: scale(1); }
       25% { transform: scale(1.18); }
@@ -3025,19 +3135,22 @@ def ui() -> str:
       </div>
     </div>
 
-    <!-- ==================== DASHBOARD TAB ==================== -->
+    <!-- ==================== REDESIGNED DASHBOARD TAB ==================== -->
     <div id="view-dashboard" class="view active">
+      <!-- 1. Readiness, Activity & Nutrition KPI Strip -->
       <div class="card" style="margin-bottom: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-          <h2 style="margin: 0;">Live Metrics</h2>
+          <h2 style="margin: 0;">Health Overview</h2>
           <div style="display: flex; align-items: center; gap: 8px;">
             <span class="muted" id="sync-status">Syncing...</span>
             <button type="button" class="small secondary" onclick="refreshAll()">Refresh</button>
           </div>
         </div>
         <div class="stats-grid" id="stats-grid"></div>
+        <div class="stats-grid" id="daily-summary-strip" style="margin-top: 10px;"></div>
       </div>
 
+      <!-- 2. Primary Visual Row: Muscle Recovery Map & Workout Calendar -->
       <div class="grid">
         <div class="card">
           <h2>Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
@@ -3083,6 +3196,7 @@ def ui() -> str:
         </div>
       </div>
 
+      <!-- 3. Cardiovascular & Health Trends -->
       <div class="grid">
         <div class="card">
           <h2>Heart Rate Trend</h2>
@@ -3103,6 +3217,7 @@ def ui() -> str:
         </div>
       </div>
 
+      <!-- 4. Recent Completed Workouts -->
       <div class="card">
         <h2>Recent Completed Workouts</h2>
         <div id="workout-list" class="muted">Loading...</div>
@@ -3547,7 +3662,7 @@ def ui() -> str:
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
-          <h2>Signed-In Home Assistant User</h2>
+          <h2>Signed-In Home Assistant User &amp; Targets</h2>
           <div class="muted" id="ha-user-meta">Linked automatically to your signed-in Home Assistant account.</div>
           <form id="user-profile-form">
             <div class="row-2">
@@ -3573,9 +3688,19 @@ def ui() -> str:
                 <input id="u-height" type="number" step="0.5" placeholder="178" />
               </div>
             </div>
+            <div class="row-2">
+              <div>
+                <label>Daily Calorie Target (kcal)</label>
+                <input id="u-cal-target" type="number" step="50" value="2400" />
+              </div>
+              <div>
+                <label>Daily Protein Target (g)</label>
+                <input id="u-pro-target" type="number" step="5" value="160" />
+              </div>
+            </div>
             <label>Primary Fitness Goal</label>
             <input id="u-goal" placeholder="e.g. Build strength & improve 2.5k run time" />
-            <button type="submit">Save Profile</button>
+            <button type="submit">Save Profile &amp; Targets</button>
           </form>
           <div class="muted" id="user-save-msg" style="margin-top: 6px;"></div>
 
@@ -3596,27 +3721,27 @@ def ui() -> str:
         </div>
 
         <div class="card">
-          <h2>Entity Assignments</h2>
-          <div class="muted">Map your Home Assistant sensors to your signed-in profile.</div>
+          <h2>Health &amp; Telemetry Sensor Assignments</h2>
+          <div class="muted">Assign Home Assistant sensors for heart rate, HRV, sleep, steps, active calories, weight, and body fat.</div>
           <div id="entity-inputs"></div>
-          <button type="button" onclick="saveEntities()">Save Entity Mappings</button>
+          <button type="button" onclick="saveEntities()">Save Sensor Assignments</button>
           <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
 
           <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
-            <h3>Add Custom Metric</h3>
+            <h3>Add Custom Metric Sensor</h3>
             <form id="custom-metric-form">
               <div class="row-2">
                 <div>
                   <label>Metric Label</label>
-                  <input id="cm-label" placeholder="e.g. Sleep Score" required />
+                  <input id="cm-label" placeholder="e.g. VO2 Max or Stress" required />
                 </div>
                 <div>
                   <label>Unit</label>
-                  <input id="cm-unit" placeholder="pts / kcal" />
+                  <input id="cm-unit" placeholder="e.g. mL/kg/min" />
                 </div>
               </div>
               <label>Home Assistant Entity ID</label>
-              <input id="cm-entity" placeholder="e.g. sensor.sleep_score" />
+              <input id="cm-entity" placeholder="e.g. sensor.vo2_max" />
               <button type="submit" class="secondary">+ Add Custom Metric</button>
             </form>
             <div class="muted" id="custom-metric-msg" style="margin-top: 6px;"></div>
@@ -3650,7 +3775,7 @@ def ui() -> str:
   </button>
 
   <script>
-    let activeUser = { ha_user_id: "default", display_name: "Home Assistant User", gender: "male", dob: "", height_cm: 0, goal: "", has_avatar: false };
+    let activeUser = { ha_user_id: "default", display_name: "Home Assistant User", gender: "male", dob: "", height_cm: 0, goal: "", calorie_target: 2400, protein_target: 160, has_avatar: false };
     let conversationId = null;
     let configuredEntities = [];
     let equipmentInventory = [];
@@ -3659,7 +3784,8 @@ def ui() -> str:
     let savedTemplates = [];
     let draftPlanExercises = [];
     let calendarEvents = [];
-    let recoveryData = { fatigued_muscles: [], recovering_muscles: [], days_since_last_workout: null, last_workout_title: null };
+    let recoveryData = { fatigued_muscles: [], recovering_muscles: [], fresh_muscle_count: 20, workouts_7d: 0, days_since_last_workout: null, last_workout_title: null };
+    let foodSummary = { today_totals: {}, targets: { calorie_target: 2400, protein_target: 160 } };
     let calYear = new Date().getFullYear();
     let calMonth = new Date().getMonth();
     let selectedCalDate = new Date().toISOString().slice(0, 10);
@@ -3730,7 +3856,10 @@ def ui() -> str:
         document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
         document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
       });
-      if (tabName === "dashboard") renderDashboardRecoveryMap();
+      if (tabName === "dashboard") {
+        renderDashboardRecoveryMap();
+        renderDailySummaryStrip();
+      }
       if (tabName === "builder") renderBuilderBodyMap();
       if (tabName === "live") renderLiveBodyMap();
     }
@@ -3895,6 +4024,46 @@ def ui() -> str:
       </svg>`;
     }
 
+    function renderDailySummaryStrip() {
+      const strip = document.getElementById("daily-summary-strip");
+      const totals = foodSummary.today_totals || {};
+      const targets = foodSummary.targets || { calorie_target: 2400, protein_target: 160 };
+
+      const calVal = Number(totals.calories || 0);
+      const calTarget = Math.max(1, Number(targets.calorie_target || 2400));
+      const calPct = Math.min(100, Math.round((calVal / calTarget) * 100));
+
+      const proVal = Number(totals.protein_g || 0);
+      const proTarget = Math.max(1, Number(targets.protein_target || 160));
+      const proPct = Math.min(100, Math.round((proVal / proTarget) * 100));
+
+      const daysSince = recoveryData.days_since_last_workout;
+      const daysLabel = daysSince === null || daysSince === undefined ? "--" : `${daysSince}d`;
+
+      strip.innerHTML = `
+        <div class="stat-box">
+          <div class="stat-label">Calories Today</div>
+          <div class="stat-val" style="font-size: 1.12rem;">${calVal} / ${calTarget} kcal</div>
+          <div class="prog-track"><div class="prog-fill" style="width: ${calPct}%;"></div></div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Protein Today</div>
+          <div class="stat-val" style="font-size: 1.12rem;">${proVal} / ${proTarget} g</div>
+          <div class="prog-track"><div class="prog-fill" style="width: ${proPct}%;"></div></div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Fresh Muscle Groups</div>
+          <div class="stat-val" style="font-size: 1.12rem;">${recoveryData.fresh_muscle_count ?? 20} / 20</div>
+          <div class="stat-sub">7d workouts: ${recoveryData.workouts_7d ?? 0}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Since Last Workout</div>
+          <div class="stat-val" style="font-size: 1.12rem;">${daysLabel}</div>
+          <div class="stat-sub">${recoveryData.last_workout_title || "No workouts yet"}</div>
+        </div>
+      `;
+    }
+
     function renderDashboardRecoveryMap() {
       const fatigued = new Set((recoveryData.fatigued_muscles || []).map(normalizeMuscle).filter(Boolean));
       const recovering = new Set((recoveryData.recovering_muscles || []).map(normalizeMuscle).filter(Boolean));
@@ -3918,6 +4087,7 @@ def ui() -> str:
       sumEl.textContent = allTrained.length
         ? "Recently worked: " + allTrained.map(formatMuscleLabel).join(", ")
         : "No muscles under fatigue in the past 7 days.";
+      renderDailySummaryStrip();
     }
 
     async function loadRecovery() {
@@ -4156,6 +4326,8 @@ def ui() -> str:
       document.getElementById("u-gender").value = activeUser.gender || "male";
       document.getElementById("u-dob").value = activeUser.dob || "";
       document.getElementById("u-height").value = activeUser.height_cm || "";
+      document.getElementById("u-cal-target").value = activeUser.calorie_target || 2400;
+      document.getElementById("u-pro-target").value = activeUser.protein_target || 160;
       document.getElementById("u-goal").value = activeUser.goal || "";
 
       const metaEl = document.getElementById("ha-user-meta");
@@ -4175,6 +4347,8 @@ def ui() -> str:
         gender: document.getElementById("u-gender").value,
         dob: document.getElementById("u-dob").value,
         height_cm: Number(document.getElementById("u-height").value || 0),
+        calorie_target: Number(document.getElementById("u-cal-target").value || 2400),
+        protein_target: Number(document.getElementById("u-pro-target").value || 160),
         goal: document.getElementById("u-goal").value.trim(),
       };
       const res = await fetch("api/me", {
@@ -4185,11 +4359,15 @@ def ui() -> str:
       const msg = document.getElementById("user-save-msg");
       if (res.ok) {
         activeUser = await res.json();
+        foodSummary.targets = {
+          calorie_target: activeUser.calorie_target || 2400,
+          protein_target: activeUser.protein_target || 160,
+        };
         renderUserHeaderBadge();
         renderDashboardRecoveryMap();
         renderBuilderBodyMap();
         renderLiveBodyMap();
-        msg.textContent = "Profile saved.";
+        msg.textContent = "Profile & targets saved.";
       } else {
         msg.textContent = "Failed to save profile.";
       }
@@ -4928,6 +5106,8 @@ def ui() -> str:
       ).join("");
       if (prevVal && entities.some(e => e.metric_key === prevVal)) {
         sel.value = prevVal;
+      } else if (entities.some(e => e.metric_key === "resting_hr")) {
+        sel.value = "resting_hr";
       } else if (entities.some(e => e.metric_key === "weight")) {
         sel.value = "weight";
       }
@@ -4938,7 +5118,7 @@ def ui() -> str:
       const wrap = document.getElementById("entity-inputs");
       wrap.innerHTML = entities.map(e => `
         <label>${e.label} (${e.metric_key}${e.unit_hint ? ", " + e.unit_hint : ""})</label>
-        <input data-metric-key="${e.metric_key}" value="${e.entity_id || ""}" placeholder="e.g. sensor.resting_heart_rate" />
+        <input data-metric-key="${e.metric_key}" value="${e.entity_id || ""}" placeholder="e.g. sensor.${e.metric_key}" />
       `).join("");
 
       const customList = document.getElementById("custom-metrics-list");
@@ -4981,10 +5161,10 @@ def ui() -> str:
       if (res.ok) {
         const updated = await res.json();
         renderEntityForm(updated);
-        msg.textContent = "Saved entity mappings.";
+        msg.textContent = "Saved sensor assignments.";
         await refreshAll();
       } else {
-        msg.textContent = "Failed to save entity mappings.";
+        msg.textContent = "Failed to save sensor assignments.";
       }
     }
 
@@ -5114,7 +5294,7 @@ def ui() -> str:
         { points: restPts, color: "#fb923c" },
       ]);
 
-      const metricKey = document.getElementById("trend-metric").value || "weight";
+      const metricKey = document.getElementById("trend-metric").value || "resting_hr";
       const mRes = await fetch(`api/history/${encodeURIComponent(metricKey)}?limit=40`);
       const mPts = await mRes.json();
       drawLineSeries(document.getElementById("metric-chart"), [
@@ -5123,7 +5303,7 @@ def ui() -> str:
     }
 
     async function addManualValue() {
-      const metricKey = document.getElementById("trend-metric").value || "weight";
+      const metricKey = document.getElementById("trend-metric").value || "resting_hr";
       const raw = document.getElementById("manual-val").value;
       const val = Number(raw);
       if (raw === "" || Number.isNaN(val)) return;
@@ -5137,6 +5317,7 @@ def ui() -> str:
     }
 
     function renderNutrition(data) {
+      foodSummary = data;
       const t = data.today_totals || {};
       const boxes = [
         { label: "Calories", val: `${t.calories ?? 0} kcal` },
@@ -5156,6 +5337,7 @@ def ui() -> str:
           <div class="stat-val" style="font-size: 1.08rem;">${b.val}</div>
         </div>
       `).join("");
+      renderDailySummaryStrip();
 
       const entries = data.entries || [];
       const listEl = document.getElementById("food-list");
