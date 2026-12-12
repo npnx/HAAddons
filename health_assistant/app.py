@@ -23,26 +23,23 @@ CONVERSATION_AGENT = (
 DEFAULT_ENTITIES: dict[str, str] = {
     "live_hr": os.environ.get("HR_ENTITY") or "sensor.pixel_watch_heart_rate",
     "resting_hr": "",
+    "bp_systolic": "",
+    "bp_diastolic": "",
+    "weight": "",
+    "body_fat": "",
+    "active_calories": "",
     "hrv": "",
     "sleep_hours": "",
     "steps": "",
-    "active_calories": "",
-    "weight": "",
-    "body_fat": "",
+    "oralb_state": "",
+    "oralb_time": "",
+    "oralb_sector": "",
+    "oralb_mode": "",
 }
 if DEFAULT_ENTITIES["live_hr"] == "null":
     DEFAULT_ENTITIES["live_hr"] = "sensor.pixel_watch_heart_rate"
 
-BUILTIN_KEYS = {
-    "live_hr",
-    "resting_hr",
-    "hrv",
-    "sleep_hours",
-    "steps",
-    "active_calories",
-    "weight",
-    "body_fat",
-}
+BUILTIN_KEYS = set(DEFAULT_ENTITIES.keys())
 
 ALL_20_MUSCLES = [
     ("chest", "Chest"),
@@ -129,6 +126,8 @@ def init_db() -> None:
                 goal TEXT DEFAULT '',
                 calorie_target REAL DEFAULT 2400,
                 protein_target REAL DEFAULT 160,
+                bedtime_target TEXT DEFAULT '22:30',
+                wake_target TEXT DEFAULT '06:30',
                 created_at TEXT NOT NULL
             )
             """
@@ -137,6 +136,8 @@ def init_db() -> None:
         ensure_column(conn, "ha_users", "avatar_path", "TEXT DEFAULT ''")
         ensure_column(conn, "ha_users", "calorie_target", "REAL DEFAULT 2400")
         ensure_column(conn, "ha_users", "protein_target", "REAL DEFAULT 160")
+        ensure_column(conn, "ha_users", "bedtime_target", "TEXT DEFAULT '22:30'")
+        ensure_column(conn, "ha_users", "wake_target", "TEXT DEFAULT '06:30'")
 
         conn.execute(
             """
@@ -145,6 +146,36 @@ def init_db() -> None:
                 muscle_key TEXT NOT NULL,
                 recovery_hours INTEGER NOT NULL DEFAULT 48,
                 PRIMARY KEY (ha_user_id, muscle_key)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sleep_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ha_user_id TEXT NOT NULL DEFAULT 'default',
+                sleep_date TEXT NOT NULL,
+                duration_hours REAL NOT NULL DEFAULT 0,
+                sleep_score INTEGER,
+                deep_hours REAL DEFAULT 0,
+                rem_hours REAL DEFAULT 0,
+                notes TEXT DEFAULT '',
+                logged_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS brushing_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ha_user_id TEXT NOT NULL DEFAULT 'default',
+                duration_sec INTEGER NOT NULL DEFAULT 120,
+                mode TEXT DEFAULT 'Daily Clean',
+                sectors_completed INTEGER NOT NULL DEFAULT 4,
+                notes TEXT DEFAULT '',
+                brushed_at TEXT NOT NULL
             )
             """
         )
@@ -448,12 +479,18 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
     defaults = [
         (ha_user_id, "live_hr", "Live Heart Rate", DEFAULT_ENTITIES["live_hr"], "bpm", 0),
         (ha_user_id, "resting_hr", "Resting Heart Rate", "", "bpm", 0),
+        (ha_user_id, "bp_systolic", "BP Systolic", "", "mmHg", 0),
+        (ha_user_id, "bp_diastolic", "BP Diastolic", "", "mmHg", 0),
+        (ha_user_id, "weight", "Body Weight", "", "kg", 0),
+        (ha_user_id, "body_fat", "Body Fat", "", "%", 0),
+        (ha_user_id, "active_calories", "Active Calories", "", "kcal", 0),
         (ha_user_id, "hrv", "HRV", "", "ms", 0),
         (ha_user_id, "sleep_hours", "Sleep Duration", "", "h", 0),
         (ha_user_id, "steps", "Daily Steps", "", "steps", 0),
-        (ha_user_id, "active_calories", "Active Calories", "", "kcal", 0),
-        (ha_user_id, "weight", "Body Weight", "", "kg", 0),
-        (ha_user_id, "body_fat", "Body Fat", "", "%", 0),
+        (ha_user_id, "oralb_state", "Oral-B Status", "", "", 0),
+        (ha_user_id, "oralb_time", "Oral-B Brush Time", "", "s", 0),
+        (ha_user_id, "oralb_sector", "Oral-B Sector", "", "", 0),
+        (ha_user_id, "oralb_mode", "Oral-B Mode", "", "", 0),
     ]
     for uid, metric_key, label, entity_id, unit_hint, is_custom in defaults:
         conn.execute(
@@ -864,6 +901,8 @@ class UserProfileUpdate(BaseModel):
     goal: str = Field(default="", max_length=300)
     calorie_target: float = Field(default=2400.0, ge=500, le=15000)
     protein_target: float = Field(default=160.0, ge=10, le=1000)
+    bedtime_target: str = Field(default="22:30", max_length=10)
+    wake_target: str = Field(default="06:30", max_length=10)
 
 
 class EntityConfigUpdate(BaseModel):
@@ -881,6 +920,22 @@ class ManualMetricPoint(BaseModel):
     metric_key: str = Field(..., min_length=1, max_length=40)
     value: float
     unit: str = Field(default="", max_length=20)
+
+
+class SleepLogCreate(BaseModel):
+    sleep_date: str = Field(..., min_length=8, max_length=20)
+    duration_hours: float = Field(..., gt=0, le=24)
+    sleep_score: int | None = Field(default=None, ge=0, le=100)
+    deep_hours: float = Field(default=0.0, ge=0, le=12)
+    rem_hours: float = Field(default=0.0, ge=0, le=12)
+    notes: str = Field(default="", max_length=500)
+
+
+class BrushingLogCreate(BaseModel):
+    duration_sec: int = Field(..., ge=1, le=3600)
+    mode: str = Field(default="Daily Clean", max_length=50)
+    sectors_completed: int = Field(default=4, ge=0, le=8)
+    notes: str = Field(default="", max_length=300)
 
 
 class EquipmentCreate(BaseModel):
@@ -1035,7 +1090,7 @@ def update_current_user(
             """
             UPDATE ha_users
             SET display_name = ?, gender = ?, dob = ?, height_cm = ?, goal = ?,
-                calorie_target = ?, protein_target = ?
+                calorie_target = ?, protein_target = ?, bedtime_target = ?, wake_target = ?
             WHERE ha_user_id = ?
             """,
             (
@@ -1046,6 +1101,8 @@ def update_current_user(
                 payload.goal.strip(),
                 float(payload.calorie_target),
                 float(payload.protein_target),
+                payload.bedtime_target.strip() or "22:30",
+                payload.wake_target.strip() or "06:30",
                 uid,
             ),
         )
@@ -1085,6 +1142,208 @@ def get_user_avatar(
         return Response(content=resp.content, media_type=content_type)
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"Failed to load avatar: {exc}") from exc
+
+
+# ---------------- Sleep Logs & Schedule ----------------
+
+@app.get("/api/sleep")
+def get_sleep_summary(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    with get_conn() as conn:
+        logs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM sleep_logs WHERE ha_user_id = ? ORDER BY sleep_date DESC, id DESC LIMIT 30",
+                (uid,),
+            ).fetchall()
+        ]
+        hist_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT value, recorded_at FROM metric_history WHERE ha_user_id = ? AND metric_key = 'sleep_hours' ORDER BY id DESC LIMIT 20",
+                (uid,),
+            ).fetchall()
+        ]
+
+    trend = []
+    for l in reversed(logs):
+        trend.append({
+            "value": l["duration_hours"],
+            "recorded_at": f"{l['sleep_date']}T07:00:00Z",
+        })
+    if not trend and hist_rows:
+        trend = list(reversed(hist_rows))
+
+    latest_log = logs[0] if logs else None
+    return {
+        "bedtime_target": user.get("bedtime_target") or "22:30",
+        "wake_target": user.get("wake_target") or "06:30",
+        "latest": latest_log,
+        "logs": logs,
+        "trend": trend,
+    }
+
+
+@app.post("/api/sleep")
+def create_sleep_log(
+    payload: SleepLogCreate,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO sleep_logs
+                (ha_user_id, sleep_date, duration_hours, sleep_score, deep_hours, rem_hours, notes, logged_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                payload.sleep_date.strip()[:10],
+                float(payload.duration_hours),
+                payload.sleep_score,
+                float(payload.deep_hours),
+                float(payload.rem_hours),
+                payload.notes.strip(),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        row_id = cur.lastrowid
+
+    record_metric_point(uid, "sleep_hours", "sleep_log", float(payload.duration_hours), "h", allow_duplicate_consecutive=True)
+    fire_ha_event(
+        "health_assistant_sleep_logged",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "sleep_date": payload.sleep_date.strip()[:10],
+            "duration_hours": payload.duration_hours,
+            "sleep_score": payload.sleep_score,
+        },
+    )
+    return {"id": row_id, "sleep_date": payload.sleep_date.strip()[:10], "duration_hours": payload.duration_hours}
+
+
+@app.delete("/api/sleep/{sleep_id}")
+def delete_sleep_log(
+    sleep_id: int,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM sleep_logs WHERE id = ? AND ha_user_id = ?", (sleep_id, uid))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Sleep entry not found.")
+    return {"deleted": sleep_id}
+
+
+# ---------------- Oral-B Brushing Integration & Logs ----------------
+
+@app.get("/api/oralb")
+def get_oralb_status(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    cfg_map = {c["metric_key"]: c for c in get_configured_entities(uid)}
+
+    ha_live: dict[str, Any] = {}
+    for k in ("oralb_state", "oralb_time", "oralb_sector", "oralb_mode"):
+        ent = (cfg_map.get(k, {}).get("entity_id") or "").strip()
+        if not ent:
+            ha_live[k] = {"entity_id": "", "state": None}
+            continue
+        try:
+            st = get_ha_state(ent)
+            ha_live[k] = {"entity_id": ent, "state": st.get("state")}
+        except HTTPException:
+            ha_live[k] = {"entity_id": ent, "state": "error"}
+
+    with get_conn() as conn:
+        logs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM brushing_logs WHERE ha_user_id = ? ORDER BY id DESC LIMIT 30",
+                (uid,),
+            ).fetchall()
+        ]
+    return {"ha_live": ha_live, "logs": logs}
+
+
+@app.post("/api/oralb")
+def create_brushing_log(
+    payload: BrushingLogCreate,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO brushing_logs
+                (ha_user_id, duration_sec, mode, sectors_completed, notes, brushed_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                int(payload.duration_sec),
+                payload.mode.strip() or "Daily Clean",
+                int(payload.sectors_completed),
+                payload.notes.strip(),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        entry_id = cur.lastrowid
+
+    fire_ha_event(
+        "health_assistant_brushing_logged",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "brushing_id": entry_id,
+            "duration_sec": payload.duration_sec,
+            "mode": payload.mode.strip() or "Daily Clean",
+            "sectors_completed": payload.sectors_completed,
+        },
+    )
+    return {"id": entry_id, "duration_sec": payload.duration_sec, "mode": payload.mode.strip() or "Daily Clean"}
+
+
+@app.delete("/api/oralb/{brush_id}")
+def delete_brushing_log(
+    brush_id: int,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM brushing_logs WHERE id = ? AND ha_user_id = ?", (brush_id, uid))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Brushing log not found.")
+    return {"deleted": brush_id}
 
 
 # ---------------- Workout Calendar & Home Assistant Sync ----------------
@@ -2797,6 +3056,40 @@ def ui() -> str:
       gap: 16px;
       margin-bottom: 16px;
     }
+    .group-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin-top: 10px;
+    }
+    .group-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .group-title {
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+    .metric-row:last-child { border-bottom: none; }
+    .metric-name { color: var(--muted); font-size: 0.82rem; }
+    .metric-num { font-weight: 700; font-size: 1.05rem; display: inline-flex; align-items: center; gap: 5px; }
     .builder-layout {
       display: grid;
       grid-template-columns: 1.25fr 0.75fr;
@@ -2814,7 +3107,7 @@ def ui() -> str:
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
       gap: 10px;
       margin-top: 10px;
     }
@@ -2825,7 +3118,7 @@ def ui() -> str:
       padding: 10px;
     }
     .stat-label { font-size: 0.76rem; color: var(--muted); display: flex; align-items: center; gap: 5px; }
-    .stat-val { font-size: 1.28rem; font-weight: 700; margin-top: 4px; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .stat-val { font-size: 1.24rem; font-weight: 700; margin-top: 4px; color: var(--text); }
     .stat-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
     .prog-track { width: 100%; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
     .prog-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.25s ease; }
@@ -2994,6 +3287,59 @@ def ui() -> str:
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 
+    /* Oral-B Tooth Arch Quadrant Timer */
+    .oralb-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .tooth-arch-svg {
+      width: 100%;
+      max-width: 280px;
+      height: auto;
+      cursor: pointer;
+    }
+    .quad-zone {
+      fill: var(--muscle-base);
+      stroke: var(--surface-2);
+      stroke-width: 2;
+      transition: fill 0.2s ease, opacity 0.2s ease;
+    }
+    .quad-zone.active {
+      fill: var(--accent);
+    }
+    .quad-zone.done {
+      fill: rgba(249, 115, 22, 0.38);
+    }
+    .quad-pills {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      width: 100%;
+      margin-top: 10px;
+    }
+    .quad-pill {
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.78rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      cursor: pointer;
+    }
+    .quad-pill.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
     /* Calendar Grid */
     .cal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
     .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; text-align: center; font-size: 0.8rem; }
@@ -3130,14 +3476,15 @@ def ui() -> str:
         <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
         <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Builder</button>
         <button type="button" class="tab-btn" id="tab-live" onclick="switchTab('live')">Live Tracker</button>
+        <button type="button" class="tab-btn" id="tab-sleep" onclick="switchTab('sleep')">Sleep</button>
+        <button type="button" class="tab-btn" id="tab-oralb" onclick="switchTab('oralb')">Oral-B</button>
         <button type="button" class="tab-btn" id="tab-food" onclick="switchTab('food')">Food Log</button>
         <button type="button" class="tab-btn" id="tab-settings" onclick="switchTab('settings')">Settings</button>
       </div>
     </div>
 
-    <!-- ==================== REDESIGNED DASHBOARD TAB ==================== -->
+    <!-- ==================== DASHBOARD TAB ==================== -->
     <div id="view-dashboard" class="view active">
-      <!-- 1. Readiness, Activity & Nutrition KPI Strip -->
       <div class="card" style="margin-bottom: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
           <h2 style="margin: 0;">Health Overview</h2>
@@ -3146,11 +3493,14 @@ def ui() -> str:
             <button type="button" class="small secondary" onclick="refreshAll()">Refresh</button>
           </div>
         </div>
-        <div class="stats-grid" id="stats-grid"></div>
-        <div class="stats-grid" id="daily-summary-strip" style="margin-top: 10px;"></div>
+
+        <!-- Grouped Category Cards -->
+        <div class="group-grid" id="grouped-metrics-grid"></div>
+
+        <!-- Daily Targets & Recovery Strip -->
+        <div class="stats-grid" id="daily-summary-strip" style="margin-top: 12px;"></div>
       </div>
 
-      <!-- 2. Primary Visual Row: Muscle Recovery Map & Workout Calendar -->
       <div class="grid">
         <div class="card">
           <h2>Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
@@ -3196,7 +3546,6 @@ def ui() -> str:
         </div>
       </div>
 
-      <!-- 3. Cardiovascular & Health Trends -->
       <div class="grid">
         <div class="card">
           <h2>Heart Rate Trend</h2>
@@ -3217,353 +3566,148 @@ def ui() -> str:
         </div>
       </div>
 
-      <!-- 4. Recent Completed Workouts -->
       <div class="card">
         <h2>Recent Completed Workouts</h2>
         <div id="workout-list" class="muted">Loading...</div>
       </div>
     </div>
 
-    <!-- ==================== WORKOUT BUILDER TAB ==================== -->
-    <div id="view-builder" class="view">
-      <div class="builder-layout">
-        <div class="card">
-          <h2>Build Workout Plan</h2>
-          <div class="row-2">
-            <div>
-              <label>Plan Name</label>
-              <input id="tpl-name" placeholder="e.g. Upper Body A" />
-            </div>
-            <div>
-              <label>Split Tag</label>
-              <input id="tpl-tag" placeholder="Push / Pull / Legs" value="Strength" />
-            </div>
-          </div>
+    <!-- ==================== SLEEP TAB ==================== -->
+    <div id="view-sleep" class="view">
+      <div class="stats-grid" id="sleep-kpi-strip" style="margin-bottom: 16px;"></div>
 
-          <div style="border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px;">
-            <label>Select Exercise</label>
-            <select id="builder-ex-select" onchange="onBuilderExerciseSelect()"></select>
-            <div class="row-4">
-              <div>
-                <label>Sets</label>
-                <input id="b-sets" type="number" value="3" min="1" />
-              </div>
-              <div>
-                <label>Reps</label>
-                <input id="b-reps" type="number" value="8" min="1" />
-              </div>
-              <div>
-                <label>Weight</label>
-                <input id="b-weight" type="number" step="0.5" value="20" min="0" oninput="previewBuilderPlates()" />
-              </div>
-              <div>
-                <label>Rest (s)</label>
-                <input id="b-rest" type="number" value="90" min="0" />
-              </div>
-            </div>
+      <div class="grid">
+        <div class="card">
+          <h2>Sleep Trend</h2>
+          <div class="muted">Recent sleep duration (hours)</div>
+          <svg id="sleep-chart" class="chart" viewBox="0 0 420 180"></svg>
+        </div>
+
+        <div class="card">
+          <h2>Log Sleep Session</h2>
+          <form id="sleep-form">
             <div class="row-2">
               <div>
-                <label>Set Type</label>
-                <select id="b-set-type">
-                  <option value="Working">Working</option>
-                  <option value="Warm-up">Warm-up</option>
-                  <option value="Drop Set">Drop Set</option>
-                  <option value="AMRAP">AMRAP</option>
-                </select>
+                <label>Sleep Date</label>
+                <input id="sl-date" type="date" required />
               </div>
               <div>
-                <label>Superset (optional)</label>
-                <input id="b-superset" placeholder="e.g. A1" />
+                <label>Duration (hours)</label>
+                <input id="sl-duration" type="number" step="0.1" placeholder="7.5" required />
               </div>
             </div>
-            <div id="builder-plate-preview" class="muted" style="margin-top: 8px;"></div>
-            <button type="button" class="secondary" onclick="addExerciseToDraft()">+ Add Exercise</button>
-          </div>
-
-          <div id="draft-exercises-list" style="margin-top: 12px;"></div>
-          <label>Plan Notes (optional)</label>
-          <input id="tpl-notes" placeholder="Warm-up or focus cues" />
-          <button type="button" onclick="saveManualTemplate()">Save Workout Plan</button>
-          <div class="muted" id="tpl-save-msg" style="margin-top: 6px;"></div>
+            <div class="row-3">
+              <div>
+                <label>Sleep Score (0-100)</label>
+                <input id="sl-score" type="number" min="0" max="100" placeholder="84" />
+              </div>
+              <div>
+                <label>Deep Sleep (h)</label>
+                <input id="sl-deep" type="number" step="0.1" value="0" />
+              </div>
+              <div>
+                <label>REM Sleep (h)</label>
+                <input id="sl-rem" type="number" step="0.1" value="0" />
+              </div>
+            </div>
+            <label>Notes (optional)</label>
+            <input id="sl-notes" placeholder="e.g. Woke up refreshed" />
+            <button type="submit">Save Sleep Entry</button>
+          </form>
         </div>
+      </div>
 
+      <div class="card">
+        <h2>Sleep History</h2>
+        <div id="sleep-history-list" class="muted">Loading...</div>
+      </div>
+    </div>
+
+    <!-- ==================== ORAL-B TAB ==================== -->
+    <div id="view-oralb" class="view">
+      <div class="grid">
         <div class="card">
-          <h2>Body Map • <span id="builder-gender-label">Male</span></h2>
-          <div class="body-map-box">
-            <div id="builder-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
-            <div class="legend-row">
-              <span><i class="dot" style="background: #f97316;"></i>Selected Primary</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.64);"></i>Workout Plan</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Secondary</span>
+          <h2>Oral-B Tooth &amp; Section Timer</h2>
+          <div class="muted" id="oralb-ha-status">Oral-B HA sensors: check Settings to link live brush entities.</div>
+
+          <div class="oralb-stage" style="margin-top: 10px;">
+            <svg class="tooth-arch-svg" viewBox="0 0 260 210" xmlns="http://www.w3.org/2000/svg">
+              <!-- Upper Left Quadrant (Top-Right of screen = anatomical upper left) -->
+              <path id="quad-ul" class="quad-zone active" onclick="selectBrushQuadrant(0)" d="M132 18 C178 18, 216 48, 224 94 L194 98 C188 66, 164 46, 132 46 Z" />
+              <!-- Upper Right Quadrant (Top-Left of screen = anatomical upper right) -->
+              <path id="quad-ur" class="quad-zone" onclick="selectBrushQuadrant(1)" d="M128 18 C82 18, 44 48, 36 94 L66 98 C72 66, 96 46, 128 46 Z" />
+              <!-- Lower Right Quadrant (Bottom-Left of screen) -->
+              <path id="quad-lr" class="quad-zone" onclick="selectBrushQuadrant(2)" d="M36 114 C44 160, 82 190, 128 190 L128 162 C96 162, 72 142, 66 110 Z" />
+              <!-- Lower Left Quadrant (Bottom-Right of screen) -->
+              <path id="quad-ll" class="quad-zone" onclick="selectBrushQuadrant(3)" d="M224 114 C216 160, 178 190, 132 190 L132 162 C164 162, 188 142, 194 110 Z" />
+
+              <!-- Individual Tooth Dividers around Upper & Lower Arch -->
+              <g stroke="var(--surface-2)" stroke-width="1.5">
+                <line x1="154" y1="19" x2="150" y2="47" />
+                <line x1="176" y1="26" x2="169" y2="52" />
+                <line x1="196" y1="40" x2="184" y2="63" />
+                <line x1="212" y1="62" x2="193" y2="79" />
+
+                <line x1="106" y1="19" x2="110" y2="47" />
+                <line x1="84" y1="26" x2="91" y2="52" />
+                <line x1="64" y1="40" x2="76" y2="63" />
+                <line x1="48" y1="62" x2="67" y2="79" />
+
+                <line x1="48" y1="146" x2="67" y2="129" />
+                <line x1="64" y1="168" x2="76" y2="145" />
+                <line x1="84" y1="182" x2="91" y2="156" />
+                <line x1="106" y1="189" x2="110" y2="161" />
+
+                <line x1="212" y1="146" x2="193" y2="129" />
+                <line x1="196" y1="168" x2="184" y2="145" />
+                <line x1="176" y1="182" x2="169" y2="156" />
+                <line x1="154" y1="189" x2="150" y2="161" />
+              </g>
+
+              <!-- Center Timer Readout Inside Mouth Graphic -->
+              <text x="130" y="100" text-anchor="middle" fill="var(--accent)" font-size="22" font-weight="800" id="brush-total-clock">02:00</text>
+              <text x="130" y="118" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="700" id="brush-active-section-label">Upper Left</text>
+              <text x="130" y="132" text-anchor="middle" fill="var(--muted)" font-size="10" id="brush-section-clock">00:30</text>
+            </svg>
+
+            <div class="quad-pills">
+              <div class="quad-pill active" id="pill-0" onclick="selectBrushQuadrant(0)"><span>1. Upper Left</span><span id="qsec-0">30s</span></div>
+              <div class="quad-pill" id="pill-1" onclick="selectBrushQuadrant(1)"><span>2. Upper Right</span><span id="qsec-1">30s</span></div>
+              <div class="quad-pill" id="pill-2" onclick="selectBrushQuadrant(2)"><span>3. Lower Right</span><span id="qsec-2">30s</span></div>
+              <div class="quad-pill" id="pill-3" onclick="selectBrushQuadrant(3)"><span>4. Lower Left</span><span id="qsec-3">30s</span></div>
             </div>
           </div>
-          <div id="builder-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
-        </div>
-      </div>
 
-      <div class="card" style="margin-bottom: 16px;">
-        <h2>Saved Workout Plans</h2>
-        <div id="templates-list"></div>
-      </div>
-
-      <details class="collapsible">
-        <summary>
-          <span>AI Coach Workout Plan Generator</span>
-          <span class="muted">Click to expand</span>
-        </summary>
-        <div style="margin-top: 10px;">
-          <div class="muted">Generates and saves a plan tailored to your profile, equipment, plates, and exercise library.</div>
-          <label>Workout Goal</label>
-          <textarea id="ai-plan-goal" rows="2" placeholder="e.g. 45-minute push workout using my barbell and dumbbells"></textarea>
-          <div class="row-2">
+          <div class="row-3" style="margin-top: 10px;">
             <div>
-              <label>Split Tag</label>
-              <input id="ai-plan-tag" value="AI Plan" />
+              <label>Seconds / Section</label>
+              <input id="brush-per-sec" type="number" value="30" min="5" max="180" onchange="resetBrushTimer()" />
+            </div>
+            <div>
+              <label>Brush Mode</label>
+              <select id="brush-mode">
+                <option value="Daily Clean">Daily Clean</option>
+                <option value="Sensitive">Sensitive</option>
+                <option value="Gum Care">Gum Care</option>
+                <option value="Whitening">Whitening</option>
+                <option value="Intense">Intense</option>
+              </select>
             </div>
             <div>
               <label>&nbsp;</label>
-              <button type="button" style="margin-top: 4px;" onclick="generateAiPlan()">Generate &amp; Save Plan</button>
+              <button type="button" style="margin-top: 4px;" id="brush-start-btn" onclick="toggleBrushTimer()">Start</button>
             </div>
           </div>
-          <div class="muted" id="ai-plan-msg" style="margin-top: 6px;"></div>
-        </div>
-      </details>
-
-      <details class="collapsible">
-        <summary>
-          <span>Exercise Library, Equipment &amp; Plates</span>
-          <span class="muted">Click to manage</span>
-        </summary>
-        <div class="grid" style="margin-top: 12px; margin-bottom: 0;">
-          <div>
-            <h3>Add Exercise to Library</h3>
-            <form id="exercise-lib-form">
-              <div class="row-2">
-                <div>
-                  <label>Exercise Name</label>
-                  <input id="ex-name" placeholder="e.g. Incline Barbell Press" required />
-                </div>
-                <div>
-                  <label>Primary Muscle</label>
-                  <select id="ex-muscle">
-                    <option value="Chest">Chest</option>
-                    <option value="Upper Chest">Upper Chest</option>
-                    <option value="Lats">Lats</option>
-                    <option value="Upper Back">Upper Back</option>
-                    <option value="Traps">Traps</option>
-                    <option value="Lower Back">Lower Back</option>
-                    <option value="Front Delts">Front Delts</option>
-                    <option value="Side Delts">Side Delts</option>
-                    <option value="Rear Delts">Rear Delts</option>
-                    <option value="Biceps">Biceps</option>
-                    <option value="Triceps">Triceps</option>
-                    <option value="Forearms">Forearms</option>
-                    <option value="Abs">Abs</option>
-                    <option value="Obliques">Obliques</option>
-                    <option value="Hip Flexors">Hip Flexors</option>
-                    <option value="Quads">Quads</option>
-                    <option value="Hamstrings">Hamstrings</option>
-                    <option value="Glutes">Glutes</option>
-                    <option value="Adductors">Adductors</option>
-                    <option value="Calves">Calves</option>
-                  </select>
-                </div>
-              </div>
-              <label>Secondary Muscles</label>
-              <div class="eq-checks" id="ex-sec-muscles">
-                <label class="eq-chip"><input type="checkbox" value="Chest" /> Chest</label>
-                <label class="eq-chip"><input type="checkbox" value="Upper Chest" /> Upper Chest</label>
-                <label class="eq-chip"><input type="checkbox" value="Lats" /> Lats</label>
-                <label class="eq-chip"><input type="checkbox" value="Upper Back" /> Upper Back</label>
-                <label class="eq-chip"><input type="checkbox" value="Traps" /> Traps</label>
-                <label class="eq-chip"><input type="checkbox" value="Lower Back" /> Lower Back</label>
-                <label class="eq-chip"><input type="checkbox" value="Front Delts" /> Front Delts</label>
-                <label class="eq-chip"><input type="checkbox" value="Side Delts" /> Side Delts</label>
-                <label class="eq-chip"><input type="checkbox" value="Rear Delts" /> Rear Delts</label>
-                <label class="eq-chip"><input type="checkbox" value="Biceps" /> Biceps</label>
-                <label class="eq-chip"><input type="checkbox" value="Triceps" /> Triceps</label>
-                <label class="eq-chip"><input type="checkbox" value="Forearms" /> Forearms</label>
-                <label class="eq-chip"><input type="checkbox" value="Abs" /> Abs</label>
-                <label class="eq-chip"><input type="checkbox" value="Obliques" /> Obliques</label>
-                <label class="eq-chip"><input type="checkbox" value="Hip Flexors" /> Hip Flexors</label>
-                <label class="eq-chip"><input type="checkbox" value="Quads" /> Quads</label>
-                <label class="eq-chip"><input type="checkbox" value="Hamstrings" /> Hamstrings</label>
-                <label class="eq-chip"><input type="checkbox" value="Glutes" /> Glutes</label>
-                <label class="eq-chip"><input type="checkbox" value="Adductors" /> Adductors</label>
-                <label class="eq-chip"><input type="checkbox" value="Calves" /> Calves</label>
-              </div>
-              <div class="row-3">
-                <div>
-                  <label>Uses Plates?</label>
-                  <select id="ex-uses-plates">
-                    <option value="1">Yes</option>
-                    <option value="0">No</option>
-                  </select>
-                </div>
-                <div>
-                  <label>Bar Weight</label>
-                  <input id="ex-bar-weight" type="number" step="0.5" value="20" />
-                </div>
-                <div>
-                  <label>Default Rest (s)</label>
-                  <input id="ex-rest" type="number" value="90" />
-                </div>
-              </div>
-              <label>Equipment Required</label>
-              <div class="eq-checks" id="ex-eq-checkboxes"></div>
-              <button type="submit">Add Exercise</button>
-            </form>
-            <div id="exercise-library-list" style="margin-top: 12px;"></div>
+          <div class="row-2">
+            <button type="button" class="secondary" onclick="resetBrushTimer()">Reset Timer</button>
+            <button type="button" onclick="logCurrentBrushSession()">Log Session Now</button>
           </div>
-
-          <div>
-            <h3>Equipment &amp; Plates</h3>
-            <form id="equipment-form" style="margin-bottom: 10px;">
-              <div class="row-3">
-                <div>
-                  <label>Equipment</label>
-                  <input id="eq-name" placeholder="e.g. EZ Curl Bar" required />
-                </div>
-                <div>
-                  <label>Category</label>
-                  <input id="eq-cat" value="Equipment" />
-                </div>
-                <div>
-                  <label>Bar Weight</label>
-                  <input id="eq-bar" type="number" step="0.5" value="0" />
-                </div>
-              </div>
-              <button type="submit" class="secondary">+ Add Equipment</button>
-            </form>
-            <div id="equipment-list"></div>
-
-            <h3 style="margin-top: 14px;">Plates</h3>
-            <form id="plate-form">
-              <div class="row-3">
-                <div>
-                  <label>Weight</label>
-                  <input id="pl-weight" type="number" step="0.25" placeholder="20" required />
-                </div>
-                <div>
-                  <label>Total Count</label>
-                  <input id="pl-qty" type="number" step="1" placeholder="2" required />
-                </div>
-                <div>
-                  <label>Unit</label>
-                  <select id="pl-unit">
-                    <option value="kg">kg</option>
-                    <option value="lb">lb</option>
-                  </select>
-                </div>
-              </div>
-              <button type="submit" class="secondary">Save Plate</button>
-            </form>
-            <div id="plates-list" style="margin-top: 10px;"></div>
-          </div>
-        </div>
-      </details>
-    </div>
-
-    <!-- ==================== LIVE TRACKER TAB ==================== -->
-    <div id="view-live" class="view">
-      <div class="timer-banner">
-        <div>
-          <div class="muted">Live Heart Rate</div>
-          <div style="font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 6px;">
-            <span class="heart-pulse" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-            </span>
-            <span id="live-tab-hr">-- bpm</span>
-          </div>
-        </div>
-        <div>
-          <div class="muted">Rest Timer</div>
-          <div class="timer-clock" id="rest-timer-display">00:00</div>
-        </div>
-        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-          <button type="button" class="small secondary" onclick="adjustRestTimer(-15)">-15s</button>
-          <button type="button" class="small secondary" onclick="adjustRestTimer(15)">+15s</button>
-          <button type="button" class="small secondary" onclick="startRestTimer(90)">90s</button>
-          <button type="button" class="small danger" onclick="stopRestTimer()">Stop</button>
-        </div>
-      </div>
-
-      <div class="builder-layout">
-        <div>
-          <div class="card" style="margin-bottom: 16px;">
-            <div class="row-2">
-              <div>
-                <label style="margin-top: 0;">Load Saved Plan</label>
-                <div class="row-2" style="gap: 6px;">
-                  <select id="live-plan-select"></select>
-                  <button type="button" style="margin-top: 4px;" onclick="loadSelectedPlanIntoLive()">Load</button>
-                </div>
-              </div>
-              <div>
-                <label style="margin-top: 0;">Session Title</label>
-                <input id="live-session-title" placeholder="e.g. Upper Body Session" />
-              </div>
-            </div>
-            <div class="row-3" style="margin-top: 8px;">
-              <div>
-                <label>Quick-Add Exercise</label>
-                <select id="live-add-ex-select"></select>
-              </div>
-              <div>
-                <label>Sets × Reps @ Weight</label>
-                <div class="row-3" style="gap: 4px;">
-                  <input id="live-add-sets" type="number" value="3" min="1" />
-                  <input id="live-add-reps" type="number" value="10" min="1" />
-                  <input id="live-add-weight" type="number" step="0.5" value="20" min="0" />
-                </div>
-              </div>
-              <div>
-                <label>&nbsp;</label>
-                <button type="button" class="secondary" style="margin-top: 4px;" onclick="addAdHocExerciseToLive()">+ Add</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="live-exercises-container"></div>
-
-          <div class="card">
-            <h2>Finish &amp; Save Workout</h2>
-            <div class="row-4">
-              <div>
-                <label>Workout Date</label>
-                <input id="live-session-date" type="date" />
-              </div>
-              <div>
-                <label>Peak BPM</label>
-                <input id="live-hr-peak" type="number" placeholder="152" />
-              </div>
-              <div>
-                <label>Avg BPM</label>
-                <input id="live-hr-avg" type="number" placeholder="126" />
-              </div>
-              <div>
-                <label>Extra Entities</label>
-                <input id="live-extra-entities" placeholder="sensor.rower_distance" />
-              </div>
-            </div>
-            <label>Notes</label>
-            <textarea id="live-session-notes" rows="2" placeholder="Session notes"></textarea>
-            <button type="button" onclick="finishLiveWorkout()">Complete &amp; Save Workout</button>
-            <div class="muted" id="live-save-msg" style="margin-top: 8px;"></div>
-          </div>
+          <div class="muted" id="brush-log-msg" style="margin-top: 6px;"></div>
         </div>
 
-        <div class="card" style="align-self: start;">
-          <h2>Body Map • <span id="live-gender-label">Male</span></h2>
-          <div class="body-map-box">
-            <div id="live-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
-            <div class="legend-row">
-              <span><i class="dot" style="background: #f97316;"></i>Focused Exercise</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.64);"></i>Workout Muscles</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Secondary</span>
-            </div>
-          </div>
-          <div id="live-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
+        <div class="card">
+          <h2>Brushing History</h2>
+          <div id="oralb-history-list" class="muted">Loading...</div>
         </div>
       </div>
     </div>
@@ -3662,7 +3806,7 @@ def ui() -> str:
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
-          <h2>Signed-In Home Assistant User &amp; Targets</h2>
+          <h2>Signed-In Home Assistant User, Targets &amp; Sleep Schedule</h2>
           <div class="muted" id="ha-user-meta">Linked automatically to your signed-in Home Assistant account.</div>
           <form id="user-profile-form">
             <div class="row-2">
@@ -3698,9 +3842,19 @@ def ui() -> str:
                 <input id="u-pro-target" type="number" step="5" value="160" />
               </div>
             </div>
+            <div class="row-2">
+              <div>
+                <label>Scheduled Bedtime</label>
+                <input id="u-bed-target" type="time" value="22:30" />
+              </div>
+              <div>
+                <label>Scheduled Wake Time</label>
+                <input id="u-wake-target" type="time" value="06:30" />
+              </div>
+            </div>
             <label>Primary Fitness Goal</label>
             <input id="u-goal" placeholder="e.g. Build strength & improve 2.5k run time" />
-            <button type="submit">Save Profile &amp; Targets</button>
+            <button type="submit">Save Profile &amp; Schedule</button>
           </form>
           <div class="muted" id="user-save-msg" style="margin-top: 6px;"></div>
 
@@ -3708,12 +3862,10 @@ def ui() -> str:
             <h3>Home Assistant Events &amp; Automations</h3>
             <div class="muted" style="line-height: 1.55;">
               Events emitted to Home Assistant:<br/>
-              • <code class="inline">health_assistant_workout_started</code><br/>
-              • <code class="inline">health_assistant_workout_ended</code><br/>
-              • <code class="inline">health_assistant_workout_scheduled</code><br/>
-              • <code class="inline">health_assistant_set_completed</code><br/>
-              • <code class="inline">health_assistant_rest_started</code> / <code class="inline">health_assistant_rest_finished</code><br/>
-              • <code class="inline">health_assistant_plan_created</code> / <code class="inline">health_assistant_food_logged</code>
+              • <code class="inline">health_assistant_workout_started</code> / <code class="inline">ended</code><br/>
+              • <code class="inline">health_assistant_sleep_logged</code><br/>
+              • <code class="inline">health_assistant_brushing_logged</code><br/>
+              • <code class="inline">health_assistant_set_completed</code> / <code class="inline">rest_started</code>
             </div>
             <button type="button" class="secondary" onclick="testEmitEvent()">Fire Test HA Event</button>
             <div class="muted" id="ha-event-msg" style="margin-top: 6px;"></div>
@@ -3721,8 +3873,8 @@ def ui() -> str:
         </div>
 
         <div class="card">
-          <h2>Health &amp; Telemetry Sensor Assignments</h2>
-          <div class="muted">Assign Home Assistant sensors for heart rate, HRV, sleep, steps, active calories, weight, and body fat.</div>
+          <h2>Health, Sleep &amp; Oral-B Sensor Assignments</h2>
+          <div class="muted">Assign Home Assistant sensors for heart rate, blood pressure, metabolic stats, sleep, and Oral-B.</div>
           <div id="entity-inputs"></div>
           <button type="button" onclick="saveEntities()">Save Sensor Assignments</button>
           <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
@@ -3733,11 +3885,11 @@ def ui() -> str:
               <div class="row-2">
                 <div>
                   <label>Metric Label</label>
-                  <input id="cm-label" placeholder="e.g. VO2 Max or Stress" required />
+                  <input id="cm-label" placeholder="e.g. VO2 Max" required />
                 </div>
                 <div>
                   <label>Unit</label>
-                  <input id="cm-unit" placeholder="e.g. mL/kg/min" />
+                  <input id="cm-unit" placeholder="mL/kg/min" />
                 </div>
               </div>
               <label>Home Assistant Entity ID</label>
@@ -3775,7 +3927,7 @@ def ui() -> str:
   </button>
 
   <script>
-    let activeUser = { ha_user_id: "default", display_name: "Home Assistant User", gender: "male", dob: "", height_cm: 0, goal: "", calorie_target: 2400, protein_target: 160, has_avatar: false };
+    let activeUser = { ha_user_id: "default", display_name: "Home Assistant User", gender: "male", dob: "", height_cm: 0, goal: "", calorie_target: 2400, protein_target: 160, bedtime_target: "22:30", wake_target: "06:30", has_avatar: false };
     let conversationId = null;
     let configuredEntities = [];
     let equipmentInventory = [];
@@ -3786,11 +3938,13 @@ def ui() -> str:
     let calendarEvents = [];
     let recoveryData = { fatigued_muscles: [], recovering_muscles: [], fresh_muscle_count: 20, workouts_7d: 0, days_since_last_workout: null, last_workout_title: null };
     let foodSummary = { today_totals: {}, targets: { calorie_target: 2400, protein_target: 160 } };
+    let sleepSummary = { bedtime_target: "22:30", wake_target: "06:30", latest: null, logs: [], trend: [] };
+    let oralbSummary = { ha_live: {}, logs: [] };
     let calYear = new Date().getFullYear();
     let calMonth = new Date().getMonth();
     let selectedCalDate = new Date().toISOString().slice(0, 10);
 
-    // Live workout state
+    // Live workout & rest timer state
     let liveBlocks = [];
     let liveFocusedBlockIdx = 0;
     let liveHrStart = null;
@@ -3798,7 +3952,21 @@ def ui() -> str:
     let restRemaining = 0;
     let restInterval = null;
 
-    const HEART_SVG = `<span class="heart-pulse" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></span>`;
+    // Oral-B quadrant brushing timer state
+    const BRUSH_QUADS = [
+      { name: "Upper Left", svgId: "quad-ul" },
+      { name: "Upper Right", svgId: "quad-ur" },
+      { name: "Lower Right", svgId: "quad-lr" },
+      { name: "Lower Left", svgId: "quad-ll" },
+    ];
+    let brushActiveQuad = 0;
+    let brushPerSec = 30;
+    let brushQuadRemaining = 30;
+    let brushElapsedTotal = 0;
+    let brushRunning = false;
+    let brushInterval = null;
+
+    const HEART_SVG = `<span class="heart-pulse" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></span>`;
 
     function applyTheme(theme) {
       document.documentElement.setAttribute("data-theme", theme);
@@ -3852,7 +4020,7 @@ def ui() -> str:
     }
 
     function switchTab(tabName) {
-      ["dashboard", "builder", "live", "food", "settings"].forEach(t => {
+      ["dashboard", "builder", "live", "sleep", "oralb", "food", "settings"].forEach(t => {
         document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
         document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
       });
@@ -3862,6 +4030,8 @@ def ui() -> str:
       }
       if (tabName === "builder") renderBuilderBodyMap();
       if (tabName === "live") renderLiveBodyMap();
+      if (tabName === "sleep") renderSleepTab();
+      if (tabName === "oralb") renderOralbUi();
     }
 
     function emitHaEvent(eventType, data = {}) {
@@ -3883,6 +4053,306 @@ def ui() -> str:
       msg.textContent = out.fired
         ? "Fired event 'health_assistant_test' to Home Assistant!"
         : `Could not fire event: ${out.error || out.reason || "error"}`;
+    }
+
+    // ---------- Grouped Metrics Renderer on Health Overview ----------
+    function formatMetricDisplay(key, m) {
+      if (!m) return "--";
+      let displayVal = m.state ?? "--";
+      if (m.numeric !== null && m.numeric !== undefined) {
+        displayVal = `${m.numeric}${m.unit ? " " + m.unit : ""}`;
+      }
+      if (key === "live_hr") {
+        return `${HEART_SVG}<span>${displayVal}</span>`;
+      }
+      return `<span>${displayVal}</span>`;
+    }
+
+    function renderGroupedMetrics(metrics, orderedKeys) {
+      const grid = document.getElementById("grouped-metrics-grid");
+      const heartKeys = ["live_hr", "resting_hr", "bp_systolic", "bp_diastolic"];
+      const metabolicKeys = ["weight", "body_fat", "active_calories"];
+      const activityKeys = ["hrv", "sleep_hours", "steps"];
+      const known = new Set([...heartKeys, ...metabolicKeys, ...activityKeys]);
+      const customKeys = (orderedKeys || Object.keys(metrics)).filter(k => !known.has(k));
+
+      const renderGroup = (title, keys) => {
+        const rows = keys.map(k => {
+          const m = metrics[k] || { label: k, state: "--", unit: "" };
+          return `
+            <div class="metric-row">
+              <span class="metric-name">${m.label}</span>
+              <span class="metric-num">${formatMetricDisplay(k, m)}</span>
+            </div>
+          `;
+        }).join("");
+        return `
+          <div class="group-card">
+            <div class="group-title">${title}</div>
+            ${rows}
+          </div>
+        `;
+      };
+
+      let html = [
+        renderGroup("Heart", heartKeys),
+        renderGroup("Metabolic", metabolicKeys),
+        renderGroup("Recovery & Activity", activityKeys),
+      ].join("");
+
+      if (customKeys.length) {
+        html += renderGroup("Custom Sensors", customKeys);
+      }
+      grid.innerHTML = html;
+    }
+
+    // ---------- Sleep Tab ----------
+    function renderSleepTab() {
+      const latest = sleepSummary.latest;
+      const bedT = sleepSummary.bedtime_target || activeUser.bedtime_target || "22:30";
+      const wakeT = sleepSummary.wake_target || activeUser.wake_target || "06:30";
+
+      const lastDur = latest ? `${latest.duration_hours} h` : "--";
+      const lastScore = latest && latest.sleep_score !== null && latest.sleep_score !== undefined ? `${latest.sleep_score}` : "--";
+      const lastStages = latest ? `Deep ${latest.deep_hours || 0}h • REM ${latest.rem_hours || 0}h` : "No stages logged";
+
+      document.getElementById("sleep-kpi-strip").innerHTML = `
+        <div class="stat-box">
+          <div class="stat-label">Last Night Sleep</div>
+          <div class="stat-val">${lastDur}</div>
+          <div class="stat-sub">${latest ? latest.sleep_date : "No entry yet"}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Sleep Score</div>
+          <div class="stat-val">${lastScore}</div>
+          <div class="stat-sub">${lastStages}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Scheduled Bedtime</div>
+          <div class="stat-val">${bedT}</div>
+          <div class="stat-sub">Edit in Settings</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Scheduled Wake Time</div>
+          <div class="stat-val">${wakeT}</div>
+          <div class="stat-sub">Edit in Settings</div>
+        </div>
+      `;
+
+      drawLineSeries(document.getElementById("sleep-chart"), [
+        { points: sleepSummary.trend || [], color: "#f97316" },
+      ]);
+
+      const listEl = document.getElementById("sleep-history-list");
+      const logs = sleepSummary.logs || [];
+      if (!logs.length) {
+        listEl.innerHTML = `<div class="muted">No sleep sessions logged yet.</div>`;
+        return;
+      }
+      listEl.innerHTML = logs.map(l => `
+        <div class="list-row">
+          <div>
+            <strong>${l.sleep_date}</strong> • <span class="badge">${l.duration_hours} h</span>
+            ${l.sleep_score !== null && l.sleep_score !== undefined ? `<span class="badge ok">Score ${l.sleep_score}</span>` : ""}
+            <br/>
+            <span class="muted">Deep: ${l.deep_hours || 0}h | REM: ${l.rem_hours || 0}h</span>
+            ${l.notes ? `<div class="muted">${l.notes}</div>` : ""}
+          </div>
+          <button type="button" class="danger" onclick="deleteSleep(${l.id})">Delete</button>
+        </div>
+      `).join("");
+    }
+
+    async function loadSleep() {
+      const res = await fetch("api/sleep");
+      sleepSummary = await res.json();
+      renderSleepTab();
+    }
+
+    document.getElementById("sleep-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const scoreRaw = document.getElementById("sl-score").value;
+      const body = {
+        sleep_date: document.getElementById("sl-date").value,
+        duration_hours: Number(document.getElementById("sl-duration").value),
+        sleep_score: scoreRaw !== "" ? Number(scoreRaw) : null,
+        deep_hours: Number(document.getElementById("sl-deep").value || 0),
+        rem_hours: Number(document.getElementById("sl-rem").value || 0),
+        notes: document.getElementById("sl-notes").value.trim(),
+      };
+      const res = await fetch("api/sleep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        document.getElementById("sl-duration").value = "";
+        document.getElementById("sl-score").value = "";
+        document.getElementById("sl-deep").value = "0";
+        document.getElementById("sl-rem").value = "0";
+        document.getElementById("sl-notes").value = "";
+        await loadSleep();
+      }
+    });
+
+    async function deleteSleep(id) {
+      await fetch(`api/sleep/${id}`, { method: "DELETE" });
+      await loadSleep();
+    }
+
+    // ---------- Oral-B Sectioned Tooth Timer & Logs ----------
+    function formatMmSs(totalSecs) {
+      const s = Math.max(0, Math.floor(totalSecs));
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+    }
+
+    function renderBrushTimerUi() {
+      const totalGoal = brushPerSec * 4;
+      const totalLeft = Math.max(0, totalGoal - brushElapsedTotal);
+      document.getElementById("brush-total-clock").textContent = formatMmSs(totalLeft);
+      document.getElementById("brush-section-clock").textContent = formatMmSs(brushQuadRemaining);
+      document.getElementById("brush-active-section-label").textContent = BRUSH_QUADS[brushActiveQuad].name;
+      document.getElementById("brush-start-btn").textContent = brushRunning ? "Pause" : "Start";
+
+      BRUSH_QUADS.forEach((q, idx) => {
+        const pathEl = document.getElementById(q.svgId);
+        const pillEl = document.getElementById(`pill-${idx}`);
+        const secEl = document.getElementById(`qsec-${idx}`);
+        if (pathEl) {
+          pathEl.classList.remove("active", "done");
+          if (idx === brushActiveQuad) pathEl.classList.add("active");
+          else if (idx < brushActiveQuad) pathEl.classList.add("done");
+        }
+        if (pillEl) {
+          pillEl.classList.toggle("active", idx === brushActiveQuad);
+        }
+        if (secEl) {
+          secEl.textContent = idx === brushActiveQuad ? `${brushQuadRemaining}s` : (idx < brushActiveQuad ? "Done" : `${brushPerSec}s`);
+        }
+      });
+    }
+
+    function selectBrushQuadrant(idx) {
+      brushActiveQuad = idx;
+      brushQuadRemaining = brushPerSec;
+      renderBrushTimerUi();
+    }
+
+    function resetBrushTimer() {
+      if (brushInterval) {
+        clearInterval(brushInterval);
+        brushInterval = null;
+      }
+      brushRunning = false;
+      brushPerSec = Math.max(5, Number(document.getElementById("brush-per-sec").value || 30));
+      brushActiveQuad = 0;
+      brushQuadRemaining = brushPerSec;
+      brushElapsedTotal = 0;
+      renderBrushTimerUi();
+    }
+
+    function toggleBrushTimer() {
+      if (brushRunning) {
+        if (brushInterval) {
+          clearInterval(brushInterval);
+          brushInterval = null;
+        }
+        brushRunning = false;
+        renderBrushTimerUi();
+        return;
+      }
+
+      brushPerSec = Math.max(5, Number(document.getElementById("brush-per-sec").value || 30));
+      brushRunning = true;
+      renderBrushTimerUi();
+
+      brushInterval = setInterval(() => {
+        brushElapsedTotal += 1;
+        brushQuadRemaining -= 1;
+
+        if (brushQuadRemaining <= 0) {
+          if (brushActiveQuad < 3) {
+            brushActiveQuad += 1;
+            brushQuadRemaining = brushPerSec;
+          } else {
+            clearInterval(brushInterval);
+            brushInterval = null;
+            brushRunning = false;
+            brushQuadRemaining = 0;
+            renderBrushTimerUi();
+            logCurrentBrushSession(true);
+            return;
+          }
+        }
+        renderBrushTimerUi();
+      }, 1000);
+    }
+
+    async function logCurrentBrushSession(autoCompleted = false) {
+      const dur = Math.max(1, brushElapsedTotal || (brushPerSec * 4));
+      const sectorsDone = autoCompleted ? 4 : Math.min(4, brushActiveQuad + (brushQuadRemaining === 0 ? 1 : 0));
+      const mode = document.getElementById("brush-mode").value || "Daily Clean";
+
+      const res = await fetch("api/oralb", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          duration_sec: dur,
+          mode,
+          sectors_completed: sectorsDone,
+          notes: autoCompleted ? "Completed full timer" : "Logged session",
+        }),
+      });
+      const msg = document.getElementById("brush-log-msg");
+      if (res.ok) {
+        msg.textContent = `Logged ${dur}s (${mode}) session!`;
+        await loadOralb();
+      }
+    }
+
+    function renderOralbUi() {
+      const live = oralbSummary.ha_live || {};
+      const stVal = live.oralb_state?.state;
+      const tVal = live.oralb_time?.state;
+      const sVal = live.oralb_sector?.state;
+      const mVal = live.oralb_mode?.state;
+
+      const statusEl = document.getElementById("oralb-ha-status");
+      if (stVal || tVal || sVal || mVal) {
+        statusEl.textContent = `HA Oral-B — State: ${stVal || "--"} | Time: ${tVal || "--"}s | Sector: ${sVal || "--"} | Mode: ${mVal || "--"}`;
+      } else {
+        statusEl.textContent = "Oral-B HA sensors: not mapped yet (optional — timer & manual log work standalone).";
+      }
+
+      const listEl = document.getElementById("oralb-history-list");
+      const logs = oralbSummary.logs || [];
+      if (!logs.length) {
+        listEl.innerHTML = `<div class="muted">No brushing sessions logged yet.</div>`;
+        return;
+      }
+      listEl.innerHTML = logs.map(b => `
+        <div class="list-row">
+          <div>
+            <strong>${b.mode}</strong> • <span class="badge">${b.duration_sec}s</span>
+            <span class="badge ok">${b.sectors_completed}/4 sections</span><br/>
+            <span class="muted">${String(b.brushed_at || "").slice(0, 16).replace("T", " ")}</span>
+          </div>
+          <button type="button" class="danger" onclick="deleteOralb(${b.id})">Delete</button>
+        </div>
+      `).join("");
+    }
+
+    async function loadOralb() {
+      const res = await fetch("api/oralb");
+      oralbSummary = await res.json();
+      renderOralbUi();
+    }
+
+    async function deleteOralb(id) {
+      await fetch(`api/oralb/${id}`, { method: "DELETE" });
+      await loadOralb();
     }
 
     // ---------- Blueprint Anatomical Male & Female Muscle SVG Renderer ----------
@@ -4328,6 +4798,8 @@ def ui() -> str:
       document.getElementById("u-height").value = activeUser.height_cm || "";
       document.getElementById("u-cal-target").value = activeUser.calorie_target || 2400;
       document.getElementById("u-pro-target").value = activeUser.protein_target || 160;
+      document.getElementById("u-bed-target").value = activeUser.bedtime_target || "22:30";
+      document.getElementById("u-wake-target").value = activeUser.wake_target || "06:30";
       document.getElementById("u-goal").value = activeUser.goal || "";
 
       const metaEl = document.getElementById("ha-user-meta");
@@ -4349,6 +4821,8 @@ def ui() -> str:
         height_cm: Number(document.getElementById("u-height").value || 0),
         calorie_target: Number(document.getElementById("u-cal-target").value || 2400),
         protein_target: Number(document.getElementById("u-pro-target").value || 160),
+        bedtime_target: document.getElementById("u-bed-target").value || "22:30",
+        wake_target: document.getElementById("u-wake-target").value || "06:30",
         goal: document.getElementById("u-goal").value.trim(),
       };
       const res = await fetch("api/me", {
@@ -4363,11 +4837,14 @@ def ui() -> str:
           calorie_target: activeUser.calorie_target || 2400,
           protein_target: activeUser.protein_target || 160,
         };
+        sleepSummary.bedtime_target = activeUser.bedtime_target || "22:30";
+        sleepSummary.wake_target = activeUser.wake_target || "06:30";
         renderUserHeaderBadge();
         renderDashboardRecoveryMap();
         renderBuilderBodyMap();
         renderLiveBodyMap();
-        msg.textContent = "Profile & targets saved.";
+        renderSleepTab();
+        msg.textContent = "Profile & schedule saved.";
       } else {
         msg.textContent = "Failed to save profile.";
       }
@@ -5163,6 +5640,7 @@ def ui() -> str:
         renderEntityForm(updated);
         msg.textContent = "Saved sensor assignments.";
         await refreshAll();
+        await loadOralb();
       } else {
         msg.textContent = "Failed to save sensor assignments.";
       }
@@ -5202,25 +5680,6 @@ def ui() -> str:
         await loadEntities();
         await refreshAll();
       }
-    }
-
-    function renderStatsGrid(metrics, orderedKeys) {
-      const grid = document.getElementById("stats-grid");
-      const keys = (orderedKeys && orderedKeys.length) ? orderedKeys : Object.keys(metrics);
-      grid.innerHTML = keys.map(key => {
-        const m = metrics[key] || { label: key, state: "--", unit: "" };
-        let displayVal = m.state ?? "--";
-        if (m.numeric !== null && m.numeric !== undefined) {
-          displayVal = `${m.numeric}${m.unit ? " " + m.unit : ""}`;
-        }
-        const iconHtml = key === "live_hr" ? HEART_SVG : "";
-        return `
-          <div class="stat-box">
-            <div class="stat-label">${m.label}</div>
-            <div class="stat-val">${iconHtml}<span>${displayVal}</span></div>
-          </div>
-        `;
-      }).join("");
     }
 
     function formatShortTime(isoStr) {
@@ -5408,7 +5867,7 @@ def ui() -> str:
       try {
         const res = await fetch("api/telemetry?record=true");
         const data = await res.json();
-        renderStatsGrid(data.metrics || {}, data.ordered_keys || []);
+        renderGroupedMetrics(data.metrics || {}, data.ordered_keys || []);
         const bpm = data.hr_bpm;
         document.getElementById("live-tab-hr").textContent =
           bpm !== null && bpm !== undefined ? `${bpm} bpm` : (data.hr_state || "-- bpm");
@@ -5515,13 +5974,17 @@ def ui() -> str:
       const todayIso = new Date().toISOString().slice(0, 10);
       document.getElementById("sched-date").value = todayIso;
       document.getElementById("live-session-date").value = todayIso;
+      document.getElementById("sl-date").value = todayIso;
 
+      resetBrushTimer();
       await loadSignedInUser();
       await loadEntities();
       await loadEquipmentAndLibrary();
       await loadTemplates();
       await loadCalendar();
       await loadRecovery();
+      await loadSleep();
+      await loadOralb();
       renderDraftExercises();
       renderLiveBlocks();
       await refreshAll();
