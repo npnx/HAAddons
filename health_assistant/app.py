@@ -4045,7 +4045,7 @@ def ui() -> str:
     }
 
     function emitHaEvent(eventType, data = {}) {
-      fetch("api/ha/event", {
+      fetch("./api/ha/event", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ event_type: eventType, data }),
@@ -4054,7 +4054,7 @@ def ui() -> str:
 
     async function testEmitEvent() {
       const msg = document.getElementById("ha-event-msg");
-      const res = await fetch("api/ha/event", {
+      const res = await fetch("./api/ha/event", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ event_type: "health_assistant_test", data: { status: "ok" } }),
@@ -4174,7 +4174,7 @@ def ui() -> str:
     }
 
     async function loadSleep() {
-      const res = await fetch("api/sleep");
+      const res = await fetch("./api/sleep");
       sleepSummary = await res.json();
       renderSleepTab();
     }
@@ -4190,7 +4190,7 @@ def ui() -> str:
         rem_hours: Number(document.getElementById("sl-rem").value || 0),
         notes: document.getElementById("sl-notes").value.trim(),
       };
-      const res = await fetch("api/sleep", {
+      const res = await fetch("./api/sleep", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -4206,7 +4206,7 @@ def ui() -> str:
     });
 
     async function deleteSleep(id) {
-      await fetch(`api/sleep/${id}`, { method: "DELETE" });
+      await fetch(`./api/sleep/${id}`, { method: "DELETE" });
       await loadSleep();
     }
 
@@ -4305,7 +4305,7 @@ def ui() -> str:
       const sectorsDone = autoCompleted ? 4 : Math.min(4, brushActiveQuad + (brushQuadRemaining === 0 ? 1 : 0));
       const mode = document.getElementById("brush-mode").value || "Daily Clean";
 
-      const res = await fetch("api/oralb", {
+      const res = await fetch("./api/oralb", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4355,13 +4355,13 @@ def ui() -> str:
     }
 
     async function loadOralb() {
-      const res = await fetch("api/oralb");
+      const res = await fetch("./api/oralb");
       oralbSummary = await res.json();
       renderOralbUi();
     }
 
     async function deleteOralb(id) {
-      await fetch(`api/oralb/${id}`, { method: "DELETE" });
+      await fetch(`./api/oralb/${id}`, { method: "DELETE" });
       await loadOralb();
     }
 
@@ -4571,7 +4571,7 @@ def ui() -> str:
     }
 
     async function loadRecovery() {
-      const res = await fetch("api/recovery");
+      const res = await fetch("./api/recovery");
       recoveryData = await res.json();
       renderDashboardRecoveryMap();
     }
@@ -4720,7 +4720,7 @@ def ui() -> str:
     }
 
     async function loadCalendar() {
-      const res = await fetch("api/calendar");
+      const res = await fetch("./api/calendar");
       const data = await res.json();
       calendarEvents = data.events || [];
       if (data.ha_calendar_entity) {
@@ -4752,7 +4752,7 @@ def ui() -> str:
         title: document.getElementById("sched-title").value.trim(),
         template_id: tplIdRaw ? Number(tplIdRaw) : null,
       };
-      const res = await fetch("api/calendar", {
+      const res = await fetch("./api/calendar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -4765,7 +4765,7 @@ def ui() -> str:
     });
 
     async function deleteScheduledWorkout(id) {
-      await fetch(`api/calendar/${id}`, { method: "DELETE" });
+      await fetch(`./api/calendar/${id}`, { method: "DELETE" });
       await loadCalendar();
     }
 
@@ -4782,7 +4782,7 @@ def ui() -> str:
 
       if (activeUser.has_avatar) {
         const img = document.createElement("img");
-        img.src = `api/me/avatar?ts=${Date.now()}`;
+        img.src = `./api/me/avatar?ts=${Date.now()}`;
         img.alt = activeUser.display_name || "Profile";
         img.style.width = "100%";
         img.style.height = "100%";
@@ -4798,7 +4798,7 @@ def ui() -> str:
     }
 
     async function loadSignedInUser() {
-      const res = await fetch("api/me");
+      const res = await fetch("./api/me");
       activeUser = await res.json();
       renderUserHeaderBadge();
 
@@ -4835,7 +4835,7 @@ def ui() -> str:
         wake_target: document.getElementById("u-wake-target").value || "06:30",
         goal: document.getElementById("u-goal").value.trim(),
       };
-      const res = await fetch("api/me", {
+      const res = await fetch("./api/me", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -4898,8 +4898,8 @@ def ui() -> str:
     // ---------- Equipment, Plates & Exercise Library ----------
     async function loadEquipmentAndLibrary() {
       const [eqRes, exRes] = await Promise.all([
-        fetch("api/equipment"),
-        fetch("api/exercises"),
+        fetch("./api/equipment"),
+        fetch("./api/exercises"),
       ]);
       const eqData = await eqRes.json();
       equipmentInventory = eqData.equipment || [];
@@ -5022,7 +5022,7 @@ def ui() -> str:
         category: document.getElementById("eq-cat").value.trim(),
         bar_weight: Number(document.getElementById("eq-bar").value || 0),
       };
-      const res = await fetch("api/equipment", {
+      const res = await fetch("./api/equipment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5035,7 +5035,7 @@ def ui() -> str:
     });
 
     async function deleteEquipment(id) {
-      await fetch(`api/equipment/${id}`, { method: "DELETE" });
+      await fetch(`./api/equipment/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
 
@@ -5046,7 +5046,7 @@ def ui() -> str:
         quantity: Number(document.getElementById("pl-qty").value),
         unit: document.getElementById("pl-unit").value,
       };
-      const res = await fetch("api/plates", {
+      const res = await fetch("./api/plates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5060,7 +5060,7 @@ def ui() -> str:
     });
 
     async function deletePlate(id) {
-      await fetch(`api/plates/${id}`, { method: "DELETE" });
+      await fetch(`./api/plates/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
       await loadTemplates();
     }
@@ -5078,7 +5078,7 @@ def ui() -> str:
         default_rest_sec: Number(document.getElementById("ex-rest").value || 90),
         equipment_required: checkedEq,
       };
-      const res = await fetch("api/exercises", {
+      const res = await fetch("./api/exercises", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5091,7 +5091,7 @@ def ui() -> str:
     });
 
     async function deleteExercise(id) {
-      await fetch(`api/exercises/${id}`, { method: "DELETE" });
+      await fetch(`./api/exercises/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
 
@@ -5189,7 +5189,7 @@ def ui() -> str:
           rest_sec: d.rest_sec,
         })),
       };
-      const res = await fetch("api/templates", {
+      const res = await fetch("./api/templates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5217,7 +5217,7 @@ def ui() -> str:
         return;
       }
       msg.textContent = "Generating and saving plan...";
-      const res = await fetch("api/coach/generate-plan", {
+      const res = await fetch("./api/coach/generate-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ goal, split_tag: splitTag, save_to_db: true }),
@@ -5233,7 +5233,7 @@ def ui() -> str:
     }
 
     async function loadTemplates() {
-      const res = await fetch("api/templates");
+      const res = await fetch("./api/templates");
       savedTemplates = await res.json();
       populateScheduleTemplateSelect();
 
@@ -5279,7 +5279,7 @@ def ui() -> str:
     }
 
     async function deleteTemplate(tplId) {
-      await fetch(`api/templates/${tplId}`, { method: "DELETE" });
+      await fetch(`./api/templates/${tplId}`, { method: "DELETE" });
       await loadTemplates();
     }
 
@@ -5558,7 +5558,7 @@ def ui() -> str:
         extra_entities: extraRaw.split(",").map(s => s.trim()).filter(Boolean),
         sets: allSets,
       };
-      const res = await fetch("api/workouts", {
+      const res = await fetch("./api/workouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5628,7 +5628,7 @@ def ui() -> str:
     }
 
     async function loadEntities() {
-      const res = await fetch("api/entities");
+      const res = await fetch("./api/entities");
       const list = await res.json();
       renderEntityForm(list);
     }
@@ -5639,7 +5639,7 @@ def ui() -> str:
       inputs.forEach(inp => {
         entities[inp.dataset.metricKey] = inp.value.trim();
       });
-      const res = await fetch("api/entities", {
+      const res = await fetch("./api/entities", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ entities }),
@@ -5664,7 +5664,7 @@ def ui() -> str:
         unit_hint: document.getElementById("cm-unit").value.trim(),
         entity_id: document.getElementById("cm-entity").value.trim(),
       };
-      const res = await fetch("api/entities/custom", {
+      const res = await fetch("./api/entities/custom", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5683,7 +5683,7 @@ def ui() -> str:
     });
 
     async function deleteCustomMetric(metricKey) {
-      const res = await fetch(`api/entities/${encodeURIComponent(metricKey)}`, {
+      const res = await fetch(`./api/entities/${encodeURIComponent(metricKey)}`, {
         method: "DELETE",
       });
       if (res.ok) {
@@ -5754,8 +5754,8 @@ def ui() -> str:
 
     async function loadCharts() {
       const [liveRes, restRes] = await Promise.all([
-        fetch("api/history/live_hr?limit=40"),
-        fetch("api/history/resting_hr?limit=40"),
+        fetch("./api/history/live_hr?limit=40"),
+        fetch("./api/history/resting_hr?limit=40"),
       ]);
       const [livePts, restPts] = await Promise.all([liveRes.json(), restRes.json()]);
       drawLineSeries(document.getElementById("hr-chart"), [
@@ -5764,7 +5764,7 @@ def ui() -> str:
       ]);
 
       const metricKey = document.getElementById("trend-metric").value || "resting_hr";
-      const mRes = await fetch(`api/history/${encodeURIComponent(metricKey)}?limit=40`);
+      const mRes = await fetch(`./api/history/${encodeURIComponent(metricKey)}?limit=40`);
       const mPts = await mRes.json();
       drawLineSeries(document.getElementById("metric-chart"), [
         { points: mPts, color: "#f97316" },
@@ -5776,7 +5776,7 @@ def ui() -> str:
       const raw = document.getElementById("manual-val").value;
       const val = Number(raw);
       if (raw === "" || Number.isNaN(val)) return;
-      await fetch("api/history/manual", {
+      await fetch("./api/history/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ metric_key: metricKey, value: val }),
@@ -5828,7 +5828,7 @@ def ui() -> str:
     }
 
     async function loadFood() {
-      const res = await fetch("api/food");
+      const res = await fetch("./api/food");
       const data = await res.json();
       renderNutrition(data);
     }
@@ -5850,7 +5850,7 @@ def ui() -> str:
         vitamin_d_mcg: Number(document.getElementById("f-vitd").value || 0),
         notes: document.getElementById("f-notes").value.trim(),
       };
-      const res = await fetch("api/food", {
+      const res = await fetch("./api/food", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -5866,7 +5866,7 @@ def ui() -> str:
     });
 
     async function deleteFood(id) {
-      const res = await fetch(`api/food/${id}`, { method: "DELETE" });
+      const res = await fetch(`./api/food/${id}`, { method: "DELETE" });
       if (res.ok) {
         await loadFood();
       }
@@ -5875,7 +5875,7 @@ def ui() -> str:
     async function refreshTelemetry() {
       const statusEl = document.getElementById("sync-status");
       try {
-        const res = await fetch("api/telemetry?record=true");
+        const res = await fetch("./api/telemetry?record=true");
         const data = await res.json();
         renderGroupedMetrics(data.metrics || {}, data.ordered_keys || []);
         const bpm = data.hr_bpm;
@@ -5903,7 +5903,7 @@ def ui() -> str:
     }
 
     async function loadWorkouts() {
-      const res = await fetch("api/workouts");
+      const res = await fetch("./api/workouts");
       const items = await res.json();
       const el = document.getElementById("workout-list");
       if (!items.length) {
@@ -5934,7 +5934,7 @@ def ui() -> str:
       const pendingBubble = appendChatBubble("assistant", "Thinking...");
 
       try {
-        const res = await fetch("api/coach", {
+        const res = await fetch("./api/coach", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt, conversation_id: conversationId }),
