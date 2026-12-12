@@ -543,7 +543,7 @@ def get_ha_state(entity_id: str) -> dict[str, Any]:
         )
     url = f"{HA_URL}/states/{entity_id}"
     try:
-        resp = requests.get(url, headers=ha_headers(), timeout=10)
+        resp = requests.get(url, headers=ha_headers(), timeout=4)
         resp.raise_for_status()
         return resp.json()
     except requests.RequestException as exc:
@@ -640,11 +640,17 @@ def publish_ha_calendar_state(user: dict[str, Any], events_for_user: list[dict[s
         pass
 
 
+_PERSON_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+
+
 def fetch_ha_person_entities() -> list[dict[str, Any]]:
     if not HA_TOKEN:
         return []
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if now_ts - float(_PERSON_CACHE.get("ts") or 0.0) < 15.0:
+        return list(_PERSON_CACHE.get("data") or [])
     try:
-        resp = requests.get(f"{HA_URL}/states", headers=ha_headers(), timeout=10)
+        resp = requests.get(f"{HA_URL}/states", headers=ha_headers(), timeout=4)
         resp.raise_for_status()
         states = resp.json()
         people: list[dict[str, Any]] = []
@@ -662,8 +668,12 @@ def fetch_ha_person_entities() -> list[dict[str, Any]]:
                         "state": st.get("state"),
                     }
                 )
+        _PERSON_CACHE["ts"] = now_ts
+        _PERSON_CACHE["data"] = people
         return people
     except requests.RequestException:
+        _PERSON_CACHE["ts"] = now_ts
+        _PERSON_CACHE["data"] = []
         return []
 
 
@@ -5977,19 +5987,21 @@ def ui() -> str:
       document.getElementById("sl-date").value = todayIso;
 
       resetBrushTimer();
-      await loadSignedInUser();
-      await loadEntities();
-      await loadEquipmentAndLibrary();
-      await loadTemplates();
-      await loadCalendar();
-      await loadRecovery();
-      await loadSleep();
-      await loadOralb();
+      await Promise.allSettled([
+        loadSignedInUser(),
+        loadEntities(),
+        loadEquipmentAndLibrary(),
+        loadTemplates(),
+        loadCalendar(),
+        loadRecovery(),
+        loadSleep(),
+        loadOralb(),
+        loadFood(),
+        loadWorkouts(),
+      ]);
       renderDraftExercises();
       renderLiveBlocks();
       await refreshAll();
-      await loadFood();
-      await loadWorkouts();
       setInterval(refreshAll, 15000);
     })();
   </script>
