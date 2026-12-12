@@ -3582,6 +3582,350 @@ def ui() -> str:
       </div>
     </div>
 
+    <!-- ==================== WORKOUT BUILDER TAB ==================== -->
+    <div id="view-builder" class="view">
+      <div class="builder-layout">
+        <div class="card">
+          <h2>Build Workout Plan</h2>
+          <div class="row-2">
+            <div>
+              <label>Plan Name</label>
+              <input id="tpl-name" placeholder="e.g. Upper Body A" />
+            </div>
+            <div>
+              <label>Split Tag</label>
+              <input id="tpl-tag" placeholder="Push / Pull / Legs" value="Strength" />
+            </div>
+          </div>
+
+          <div style="border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px;">
+            <label>Select Exercise</label>
+            <select id="builder-ex-select" onchange="onBuilderExerciseSelect()"></select>
+            <div class="row-4">
+              <div>
+                <label>Sets</label>
+                <input id="b-sets" type="number" value="3" min="1" />
+              </div>
+              <div>
+                <label>Reps</label>
+                <input id="b-reps" type="number" value="8" min="1" />
+              </div>
+              <div>
+                <label>Weight</label>
+                <input id="b-weight" type="number" step="0.5" value="20" min="0" oninput="previewBuilderPlates()" />
+              </div>
+              <div>
+                <label>Rest (s)</label>
+                <input id="b-rest" type="number" value="90" min="0" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div>
+                <label>Set Type</label>
+                <select id="b-set-type">
+                  <option value="Working">Working</option>
+                  <option value="Warm-up">Warm-up</option>
+                  <option value="Drop Set">Drop Set</option>
+                  <option value="AMRAP">AMRAP</option>
+                </select>
+              </div>
+              <div>
+                <label>Superset (optional)</label>
+                <input id="b-superset" placeholder="e.g. A1" />
+              </div>
+            </div>
+            <div id="builder-plate-preview" class="muted" style="margin-top: 8px;"></div>
+            <button type="button" class="secondary" onclick="addExerciseToDraft()">+ Add Exercise</button>
+          </div>
+
+          <div id="draft-exercises-list" style="margin-top: 12px;"></div>
+          <label>Plan Notes (optional)</label>
+          <input id="tpl-notes" placeholder="Warm-up or focus cues" />
+          <button type="button" onclick="saveManualTemplate()">Save Workout Plan</button>
+          <div class="muted" id="tpl-save-msg" style="margin-top: 6px;"></div>
+        </div>
+
+        <div class="card">
+          <h2>Body Map • <span id="builder-gender-label">Male</span></h2>
+          <div class="body-map-box">
+            <div id="builder-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
+            <div class="legend-row">
+              <span><i class="dot" style="background: #f97316;"></i>Selected Primary</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.64);"></i>Workout Plan</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Secondary</span>
+            </div>
+          </div>
+          <div id="builder-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>Saved Workout Plans</h2>
+        <div id="templates-list"></div>
+      </div>
+
+      <details class="collapsible">
+        <summary>
+          <span>AI Coach Workout Plan Generator</span>
+          <span class="muted">Click to expand</span>
+        </summary>
+        <div style="margin-top: 10px;">
+          <div class="muted">Generates and saves a plan tailored to your profile, equipment, plates, and exercise library.</div>
+          <label>Workout Goal</label>
+          <textarea id="ai-plan-goal" rows="2" placeholder="e.g. 45-minute push workout using my barbell and dumbbells"></textarea>
+          <div class="row-2">
+            <div>
+              <label>Split Tag</label>
+              <input id="ai-plan-tag" value="AI Plan" />
+            </div>
+            <div>
+              <label>&nbsp;</label>
+              <button type="button" style="margin-top: 4px;" onclick="generateAiPlan()">Generate &amp; Save Plan</button>
+            </div>
+          </div>
+          <div class="muted" id="ai-plan-msg" style="margin-top: 6px;"></div>
+        </div>
+      </details>
+
+      <details class="collapsible">
+        <summary>
+          <span>Exercise Library, Equipment &amp; Plates</span>
+          <span class="muted">Click to manage</span>
+        </summary>
+        <div class="grid" style="margin-top: 12px; margin-bottom: 0;">
+          <div>
+            <h3>Add Exercise to Library</h3>
+            <form id="exercise-lib-form">
+              <div class="row-2">
+                <div>
+                  <label>Exercise Name</label>
+                  <input id="ex-name" placeholder="e.g. Incline Barbell Press" required />
+                </div>
+                <div>
+                  <label>Primary Muscle</label>
+                  <select id="ex-muscle">
+                    <option value="Chest">Chest</option>
+                    <option value="Upper Chest">Upper Chest</option>
+                    <option value="Lats">Lats</option>
+                    <option value="Upper Back">Upper Back</option>
+                    <option value="Traps">Traps</option>
+                    <option value="Lower Back">Lower Back</option>
+                    <option value="Front Delts">Front Delts</option>
+                    <option value="Side Delts">Side Delts</option>
+                    <option value="Rear Delts">Rear Delts</option>
+                    <option value="Biceps">Biceps</option>
+                    <option value="Triceps">Triceps</option>
+                    <option value="Forearms">Forearms</option>
+                    <option value="Abs">Abs</option>
+                    <option value="Obliques">Obliques</option>
+                    <option value="Hip Flexors">Hip Flexors</option>
+                    <option value="Quads">Quads</option>
+                    <option value="Hamstrings">Hamstrings</option>
+                    <option value="Glutes">Glutes</option>
+                    <option value="Adductors">Adductors</option>
+                    <option value="Calves">Calves</option>
+                  </select>
+                </div>
+              </div>
+              <label>Secondary Muscles</label>
+              <div class="eq-checks" id="ex-sec-muscles">
+                <label class="eq-chip"><input type="checkbox" value="Chest" /> Chest</label>
+                <label class="eq-chip"><input type="checkbox" value="Upper Chest" /> Upper Chest</label>
+                <label class="eq-chip"><input type="checkbox" value="Lats" /> Lats</label>
+                <label class="eq-chip"><input type="checkbox" value="Upper Back" /> Upper Back</label>
+                <label class="eq-chip"><input type="checkbox" value="Traps" /> Traps</label>
+                <label class="eq-chip"><input type="checkbox" value="Lower Back" /> Lower Back</label>
+                <label class="eq-chip"><input type="checkbox" value="Front Delts" /> Front Delts</label>
+                <label class="eq-chip"><input type="checkbox" value="Side Delts" /> Side Delts</label>
+                <label class="eq-chip"><input type="checkbox" value="Rear Delts" /> Rear Delts</label>
+                <label class="eq-chip"><input type="checkbox" value="Biceps" /> Biceps</label>
+                <label class="eq-chip"><input type="checkbox" value="Triceps" /> Triceps</label>
+                <label class="eq-chip"><input type="checkbox" value="Forearms" /> Forearms</label>
+                <label class="eq-chip"><input type="checkbox" value="Abs" /> Abs</label>
+                <label class="eq-chip"><input type="checkbox" value="Obliques" /> Obliques</label>
+                <label class="eq-chip"><input type="checkbox" value="Hip Flexors" /> Hip Flexors</label>
+                <label class="eq-chip"><input type="checkbox" value="Quads" /> Quads</label>
+                <label class="eq-chip"><input type="checkbox" value="Hamstrings" /> Hamstrings</label>
+                <label class="eq-chip"><input type="checkbox" value="Glutes" /> Glutes</label>
+                <label class="eq-chip"><input type="checkbox" value="Adductors" /> Adductors</label>
+                <label class="eq-chip"><input type="checkbox" value="Calves" /> Calves</label>
+              </div>
+              <div class="row-3">
+                <div>
+                  <label>Uses Plates?</label>
+                  <select id="ex-uses-plates">
+                    <option value="1">Yes</option>
+                    <option value="0">No</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Bar Weight</label>
+                  <input id="ex-bar-weight" type="number" step="0.5" value="20" />
+                </div>
+                <div>
+                  <label>Default Rest (s)</label>
+                  <input id="ex-rest" type="number" value="90" />
+                </div>
+              </div>
+              <label>Equipment Required</label>
+              <div class="eq-checks" id="ex-eq-checkboxes"></div>
+              <button type="submit">Add Exercise</button>
+            </form>
+            <div id="exercise-library-list" style="margin-top: 12px;"></div>
+          </div>
+
+          <div>
+            <h3>Equipment &amp; Plates</h3>
+            <form id="equipment-form" style="margin-bottom: 10px;">
+              <div class="row-3">
+                <div>
+                  <label>Equipment</label>
+                  <input id="eq-name" placeholder="e.g. EZ Curl Bar" required />
+                </div>
+                <div>
+                  <label>Category</label>
+                  <input id="eq-cat" value="Equipment" />
+                </div>
+                <div>
+                  <label>Bar Weight</label>
+                  <input id="eq-bar" type="number" step="0.5" value="0" />
+                </div>
+              </div>
+              <button type="submit" class="secondary">+ Add Equipment</button>
+            </form>
+            <div id="equipment-list"></div>
+
+            <h3 style="margin-top: 14px;">Plates</h3>
+            <form id="plate-form">
+              <div class="row-3">
+                <div>
+                  <label>Weight</label>
+                  <input id="pl-weight" type="number" step="0.25" placeholder="20" required />
+                </div>
+                <div>
+                  <label>Total Count</label>
+                  <input id="pl-qty" type="number" step="1" placeholder="2" required />
+                </div>
+                <div>
+                  <label>Unit</label>
+                  <select id="pl-unit">
+                    <option value="kg">kg</option>
+                    <option value="lb">lb</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" class="secondary">Save Plate</button>
+            </form>
+            <div id="plates-list" style="margin-top: 10px;"></div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ==================== LIVE TRACKER TAB ==================== -->
+    <div id="view-live" class="view">
+      <div class="timer-banner">
+        <div>
+          <div class="muted">Live Heart Rate</div>
+          <div style="font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+            <span class="heart-pulse" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </span>
+            <span id="live-tab-hr">-- bpm</span>
+          </div>
+        </div>
+        <div>
+          <div class="muted">Rest Timer</div>
+          <div class="timer-clock" id="rest-timer-display">00:00</div>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button type="button" class="small secondary" onclick="adjustRestTimer(-15)">-15s</button>
+          <button type="button" class="small secondary" onclick="adjustRestTimer(15)">+15s</button>
+          <button type="button" class="small secondary" onclick="startRestTimer(90)">90s</button>
+          <button type="button" class="small danger" onclick="stopRestTimer()">Stop</button>
+        </div>
+      </div>
+
+      <div class="builder-layout">
+        <div>
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="row-2">
+              <div>
+                <label style="margin-top: 0;">Load Saved Plan</label>
+                <div class="row-2" style="gap: 6px;">
+                  <select id="live-plan-select"></select>
+                  <button type="button" style="margin-top: 4px;" onclick="loadSelectedPlanIntoLive()">Load</button>
+                </div>
+              </div>
+              <div>
+                <label style="margin-top: 0;">Session Title</label>
+                <input id="live-session-title" placeholder="e.g. Upper Body Session" />
+              </div>
+            </div>
+            <div class="row-3" style="margin-top: 8px;">
+              <div>
+                <label>Quick-Add Exercise</label>
+                <select id="live-add-ex-select"></select>
+              </div>
+              <div>
+                <label>Sets × Reps @ Weight</label>
+                <div class="row-3" style="gap: 4px;">
+                  <input id="live-add-sets" type="number" value="3" min="1" />
+                  <input id="live-add-reps" type="number" value="10" min="1" />
+                  <input id="live-add-weight" type="number" step="0.5" value="20" min="0" />
+                </div>
+              </div>
+              <div>
+                <label>&nbsp;</label>
+                <button type="button" class="secondary" style="margin-top: 4px;" onclick="addAdHocExerciseToLive()">+ Add</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="live-exercises-container"></div>
+
+          <div class="card">
+            <h2>Finish &amp; Save Workout</h2>
+            <div class="row-4">
+              <div>
+                <label>Workout Date</label>
+                <input id="live-session-date" type="date" />
+              </div>
+              <div>
+                <label>Peak BPM</label>
+                <input id="live-hr-peak" type="number" placeholder="152" />
+              </div>
+              <div>
+                <label>Avg BPM</label>
+                <input id="live-hr-avg" type="number" placeholder="126" />
+              </div>
+              <div>
+                <label>Extra Entities</label>
+                <input id="live-extra-entities" placeholder="sensor.rower_distance" />
+              </div>
+            </div>
+            <label>Notes</label>
+            <textarea id="live-session-notes" rows="2" placeholder="Session notes"></textarea>
+            <button type="button" onclick="finishLiveWorkout()">Complete &amp; Save Workout</button>
+            <div class="muted" id="live-save-msg" style="margin-top: 8px;"></div>
+          </div>
+        </div>
+
+        <div class="card" style="align-self: start;">
+          <h2>Body Map • <span id="live-gender-label">Male</span></h2>
+          <div class="body-map-box">
+            <div id="live-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
+            <div class="legend-row">
+              <span><i class="dot" style="background: #f97316;"></i>Focused Exercise</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.64);"></i>Workout Muscles</span>
+              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Secondary</span>
+            </div>
+          </div>
+          <div id="live-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- ==================== SLEEP TAB ==================== -->
     <div id="view-sleep" class="view">
       <div class="stats-grid" id="sleep-kpi-strip" style="margin-bottom: 16px;"></div>
