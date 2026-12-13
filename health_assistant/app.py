@@ -4256,17 +4256,6 @@ def ui() -> str:
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
-          <h2>Signed-In Home Assistant User, Targets &amp; Sleep Schedule</h2>
-          
-          
-
-          <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
-            <h3>Home Assistant Events &amp; Automations</h3>
-            
-          </div>
-        </div>
-
-        <div class="card">
           <h2>Health, Sleep &amp; Toothbrush Sensor Assignments</h2>
           <div class="muted">Assign Home Assistant sensors for heart rate, blood pressure, metabolic stats, sleep, and Oral-B.</div>
           <div id="entity-inputs"></div>
