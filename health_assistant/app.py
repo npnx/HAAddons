@@ -31,7 +31,10 @@ DEFAULT_ENTITIES: dict[str, str] = {
     "hrv": "",
     "sleep_hours": "",
     "steps": "",
-    "last_brushed": "",
+    "oralb_state": "",
+    "oralb_time": "",
+    "oralb_sector": "",
+    "oralb_mode": "",
     "last_showered": "",
 }
 if DEFAULT_ENTITIES["live_hr"] == "null":
@@ -475,7 +478,7 @@ def init_db() -> None:
 
 def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
     conn.execute(
-        "DELETE FROM entity_settings WHERE ha_user_id = ? AND metric_key IN ('oralb_state', 'oralb_time', 'oralb_sector', 'oralb_mode')",
+        "DELETE FROM entity_settings WHERE ha_user_id = ? AND metric_key = 'last_brushed'",
         (ha_user_id,),
     )
     defaults = [
@@ -489,7 +492,10 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
         (ha_user_id, "hrv", "HRV", "", "ms", 0),
         (ha_user_id, "sleep_hours", "Sleep Duration", "", "h", 0),
         (ha_user_id, "steps", "Daily Steps", "", "steps", 0),
-        (ha_user_id, "last_brushed", "Last Brushed", "", "", 0),
+        (ha_user_id, "oralb_state", "Toothbrush Status", "", "", 0),
+        (ha_user_id, "oralb_time", "Toothbrush Time", "", "s", 0),
+        (ha_user_id, "oralb_sector", "Toothbrush Sector", "", "", 0),
+        (ha_user_id, "oralb_mode", "Toothbrush Mode", "", "", 0),
         (ha_user_id, "last_showered", "Last Showered", "", "", 0),
     ]
     for uid, metric_key, label, entity_id, unit_hint, is_custom in defaults:
@@ -1274,7 +1280,7 @@ def get_oralb_status(
     cfg_map = {c["metric_key"]: c for c in get_configured_entities(uid)}
 
     ha_live: dict[str, Any] = {}
-    for k in ("last_brushed", "last_showered"):
+    for k in ("oralb_state", "oralb_time", "oralb_sector", "oralb_mode", "last_showered"):
         ent = (cfg_map.get(k, {}).get("entity_id") or "").strip()
         if not ent:
             ha_live[k] = {"entity_id": "", "state": None}
@@ -1293,7 +1299,8 @@ def get_oralb_status(
                 (uid,),
             ).fetchall()
         ]
-    return {"ha_live": ha_live, "logs": logs}
+    last_brushed_str = logs[0]["brushed_at"] if logs else None
+    return {"ha_live": ha_live, "logs": logs, "last_brushed": last_brushed_str}
 
 
 @app.post("/api/oralb")
@@ -3470,6 +3477,32 @@ def ui() -> str:
       padding: 10px 14px;
     }
     code.inline { background: var(--surface-2); border: 1px solid var(--border); padding: 2px 6px; border-radius: 5px; font-size: 0.8rem; color: var(--accent); }
+    .traffic-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-left: 6px;
+      flex-shrink: 0;
+    }
+    .traffic-green { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.5); }
+    .traffic-amber { background: #eab308; box-shadow: 0 0 6px rgba(234, 179, 8, 0.5); }
+    .traffic-red { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.5); }
+    .icon-btn {
+      width: auto;
+      margin-top: 0;
+      padding: 6px 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .icon-btn.active { background: var(--accent); color: #ffffff; border-color: var(--accent); }
   </style>
 </head>
 <body>
@@ -3477,20 +3510,24 @@ def ui() -> str:
     <div class="topbar">
       <div class="brand-row">
         <h1>Health <span>Assistant</span></h1>
-        <div class="user-badge" id="signed-in-user-badge">
+        <div class="tabs">
+          <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
+          <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Builder</button>
+          <button type="button" class="tab-btn" id="tab-live" onclick="switchTab('live')">Live Tracker</button>
+          <button type="button" class="tab-btn" id="tab-sleep" onclick="switchTab('sleep')">Sleep</button>
+          <button type="button" class="tab-btn" id="tab-hygiene" onclick="switchTab('hygiene')">Hygiene</button>
+          <button type="button" class="tab-btn" id="tab-food" onclick="switchTab('food')">Food Log</button>
+        </div>
+      </div>
+      <div class="brand-row">
+        <button type="button" class="theme-btn" id="theme-toggle-btn" onclick="toggleTheme()">Light Mode</button>
+        <div class="user-badge" id="signed-in-user-badge" onclick="switchTab('profile')" title="Open User Profile" style="cursor: pointer;">
           <div class="avatar-circle" id="user-avatar-wrap">HA</div>
           <span id="signed-in-user-name">Loading user...</span>
         </div>
-        <button type="button" class="theme-btn" id="theme-toggle-btn" onclick="toggleTheme()">Light Mode</button>
-      </div>
-      <div class="tabs">
-        <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
-        <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Builder</button>
-        <button type="button" class="tab-btn" id="tab-live" onclick="switchTab('live')">Live Tracker</button>
-        <button type="button" class="tab-btn" id="tab-sleep" onclick="switchTab('sleep')">Sleep</button>
-        <button type="button" class="tab-btn" id="tab-hygiene" onclick="switchTab('hygiene')">Hygiene</button>
-        <button type="button" class="tab-btn" id="tab-food" onclick="switchTab('food')">Food Log</button>
-        <button type="button" class="tab-btn" id="tab-settings" onclick="switchTab('settings')">Settings</button>
+        <button type="button" class="icon-btn" id="tab-settings" onclick="switchTab('settings')" title="Settings" aria-label="Settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
       </div>
     </div>
 
@@ -4156,11 +4193,11 @@ def ui() -> str:
       </div>
     </div>
 
-    <!-- ==================== SETTINGS TAB ==================== -->
-    <div id="view-settings" class="view">
+    <!-- ==================== PROFILE TAB ==================== -->
+    <div id="view-profile" class="view">
       <div class="grid">
         <div class="card">
-          <h2>Signed-In Home Assistant User, Targets &amp; Sleep Schedule</h2>
+          <h2>User Profile, Targets &amp; Sleep Schedule</h2>
           <div class="muted" id="ha-user-meta">Linked automatically to your signed-in Home Assistant account.</div>
           <form id="user-profile-form">
             <div class="row-2">
@@ -4211,23 +4248,26 @@ def ui() -> str:
             <button type="submit">Save Profile &amp; Schedule</button>
           </form>
           <div class="muted" id="user-save-msg" style="margin-top: 6px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SETTINGS TAB ==================== -->
+    <div id="view-settings" class="view">
+      <div class="grid">
+        <div class="card">
+          <h2>Signed-In Home Assistant User, Targets &amp; Sleep Schedule</h2>
+          
+          
 
           <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
             <h3>Home Assistant Events &amp; Automations</h3>
-            <div class="muted" style="line-height: 1.55;">
-              Events emitted to Home Assistant:<br/>
-              • <code class="inline">health_assistant_workout_started</code> / <code class="inline">ended</code><br/>
-              • <code class="inline">health_assistant_sleep_logged</code><br/>
-              • <code class="inline">health_assistant_brushing_logged</code><br/>
-              • <code class="inline">health_assistant_set_completed</code> / <code class="inline">rest_started</code>
-            </div>
-            <button type="button" class="secondary" onclick="testEmitEvent()">Fire Test HA Event</button>
-            <div class="muted" id="ha-event-msg" style="margin-top: 6px;"></div>
+            
           </div>
         </div>
 
         <div class="card">
-          <h2>Health, Sleep &amp; Oral-B Sensor Assignments</h2>
+          <h2>Health, Sleep &amp; Toothbrush Sensor Assignments</h2>
           <div class="muted">Assign Home Assistant sensors for heart rate, blood pressure, metabolic stats, sleep, and Oral-B.</div>
           <div id="entity-inputs"></div>
           <button type="button" onclick="saveEntities()">Save Sensor Assignments</button>
@@ -4253,6 +4293,19 @@ def ui() -> str:
             <div class="muted" id="custom-metric-msg" style="margin-top: 6px;"></div>
             <div id="custom-metrics-list" style="margin-top: 10px;"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <h2>Home Assistant Events &amp; Automations</h2>
+          <div class="muted" style="line-height: 1.55;">
+              Events emitted to Home Assistant:<br/>
+              • <code class="inline">health_assistant_workout_started</code> / <code class="inline">ended</code><br/>
+              • <code class="inline">health_assistant_sleep_logged</code><br/>
+              • <code class="inline">health_assistant_brushing_logged</code><br/>
+              • <code class="inline">health_assistant_set_completed</code> / <code class="inline">rest_started</code>
+            </div>
+            <button type="button" class="secondary" onclick="testEmitEvent()">Fire Test HA Event</button>
+            <div class="muted" id="ha-event-msg" style="margin-top: 6px;"></div>
         </div>
       </div>
     </div>
@@ -4374,7 +4427,7 @@ def ui() -> str:
     }
 
     function switchTab(tabName) {
-      ["dashboard", "builder", "live", "sleep", "hygiene", "food", "settings"].forEach(t => {
+      ["dashboard", "builder", "live", "sleep", "hygiene", "food", "profile", "settings"].forEach(t => {
         document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
         document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
       });
@@ -4409,7 +4462,65 @@ def ui() -> str:
         : `Could not fire event: ${out.error || out.reason || "error"}`;
     }
 
-    // ---------- Grouped Metrics Renderer on Health Overview ----------
+    // ---------- Traffic Light & Grouped Metrics Renderer on Health Overview ----------
+    function getTrafficLightClass(key, m) {
+      if (!m) return "";
+      const num = (m.numeric !== null && m.numeric !== undefined && !Number.isNaN(Number(m.numeric)))
+        ? Number(m.numeric)
+        : (typeof m.state === "string" && /^-?\d+(\.\d+)?$/.test(m.state.trim()) ? parseFloat(m.state.trim()) : null);
+
+      if (key === "resting_hr" && num !== null) {
+        if (num <= 65) return "traffic-green";
+        if (num <= 80) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "bp_systolic" && num !== null) {
+        if (num < 120) return "traffic-green";
+        if (num <= 129) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "bp_diastolic" && num !== null) {
+        if (num < 80) return "traffic-green";
+        if (num <= 84) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "body_fat" && num !== null) {
+        if (num <= 20) return "traffic-green";
+        if (num <= 28) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "hrv" && num !== null) {
+        if (num >= 50) return "traffic-green";
+        if (num >= 30) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "sleep_hours" && num !== null) {
+        if (num >= 7) return "traffic-green";
+        if (num >= 6) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "steps" && num !== null) {
+        if (num >= 8000) return "traffic-green";
+        if (num >= 5000) return "traffic-amber";
+        return "traffic-red";
+      }
+      if (key === "active_calories" && num !== null) {
+        if (num >= 400) return "traffic-green";
+        if (num >= 200) return "traffic-amber";
+        return "traffic-red";
+      }
+      if ((key === "last_brushed" || key === "last_showered") && m.state) {
+        const dt = new Date(m.state);
+        if (!Number.isNaN(dt.getTime())) {
+          const hrsAgo = (Date.now() - dt.getTime()) / 3600000;
+          if (hrsAgo <= 14) return "traffic-green";
+          if (hrsAgo <= 26) return "traffic-amber";
+          return "traffic-red";
+        }
+      }
+      return "";
+    }
+
     function formatMetricDisplay(key, m) {
       if (!m) return "--";
       let displayVal = m.state ?? "--";
@@ -4419,17 +4530,39 @@ def ui() -> str:
       } else if (typeof displayVal === "string" && /^-?\d+\.\d+$/.test(displayVal.trim())) {
         const rounded = Math.round(parseFloat(displayVal) * 100) / 100;
         displayVal = `${rounded}${m.unit ? " " + m.unit : ""}`;
+      } else if ((key === "last_brushed" || key === "last_showered") && typeof displayVal === "string" && displayVal.includes("T")) {
+        const d = new Date(displayVal);
+        if (!Number.isNaN(d.getTime())) {
+          displayVal = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        }
       }
+
+      const tlClass = key === "live_hr" ? "" : getTrafficLightClass(key, m);
+      const tlDot = tlClass ? `<span class="traffic-dot ${tlClass}" aria-hidden="true"></span>` : "";
+
       if (key === "live_hr") {
         return `${HEART_SVG}<span>${displayVal}</span>`;
       }
-      return `<span>${displayVal}</span>`;
+      return `<span>${displayVal}</span>${tlDot}`;
     }
 
     function renderGroupedMetrics(metrics, orderedKeys) {
       const grid = document.getElementById("grouped-metrics-grid");
+      const mergedMetrics = { ...(metrics || {}) };
+
+      if (oralbSummary && oralbSummary.last_brushed) {
+        mergedMetrics.last_brushed = {
+          label: "Last Brushed",
+          entity_id: "builtin_brushing_log",
+          state: oralbSummary.last_brushed,
+          numeric: null,
+          unit: "",
+        };
+      }
+
       const hasAssignedSensor = (k) => {
-        const m = metrics[k];
+        if (k === "last_brushed") return Boolean(mergedMetrics.last_brushed && mergedMetrics.last_brushed.state);
+        const m = mergedMetrics[k];
         return Boolean(m && typeof m.entity_id === "string" && m.entity_id.trim() !== "");
       };
 
@@ -4438,13 +4571,13 @@ def ui() -> str:
       const activityKeys = ["hrv", "sleep_hours", "steps"].filter(hasAssignedSensor);
       const hygieneKeys = ["last_brushed", "last_showered"].filter(hasAssignedSensor);
 
-      const known = new Set(["live_hr", "resting_hr", "bp_systolic", "bp_diastolic", "weight", "body_fat", "active_calories", "hrv", "sleep_hours", "steps", "last_brushed", "last_showered"]);
-      const extraAssignedKeys = (orderedKeys || Object.keys(metrics)).filter(k => !known.has(k) && hasAssignedSensor(k));
+      const known = new Set(["live_hr", "resting_hr", "bp_systolic", "bp_diastolic", "weight", "body_fat", "active_calories", "hrv", "sleep_hours", "steps", "oralb_state", "oralb_time", "oralb_sector", "oralb_mode", "last_brushed", "last_showered"]);
+      const extraAssignedKeys = (orderedKeys || Object.keys(mergedMetrics)).filter(k => !known.has(k) && hasAssignedSensor(k));
 
       const renderGroup = (title, keys) => {
         if (!keys.length) return "";
         const rows = keys.map(k => {
-          const m = metrics[k] || { label: k, state: "--", unit: "" };
+          const m = mergedMetrics[k] || { label: k, state: "--", unit: "" };
           return `
             <div class="metric-row">
               <span class="metric-name">${m.label}</span>
@@ -4679,15 +4812,69 @@ def ui() -> str:
 
     function renderOralbUi() {
       const live = oralbSummary.ha_live || {};
-      const brushedVal = live.last_brushed?.state;
-      const showeredVal = live.last_showered?.state;
+      const stVal = String(live.oralb_state?.state || "").toLowerCase();
+      const tVal = live.oralb_time?.state;
+      const sVal = live.oralb_sector?.state;
+      const mVal = live.oralb_mode?.state;
 
       const statusEl = document.getElementById("oralb-ha-status");
-      if (brushedVal || showeredVal) {
-        statusEl.textContent = `Last Brushed: ${brushedVal || "--"} | Last Showered: ${showeredVal || "--"}`;
+      const lastBrushedLabel = oralbSummary.last_brushed
+        ? new Date(oralbSummary.last_brushed).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+        : "None yet";
+
+      if (stVal || tVal || sVal || mVal) {
+        statusEl.textContent = `Brush: ${live.oralb_state?.state || "--"} | Time: ${tVal || "--"}s | Sector: ${sVal || "--"} | Mode: ${mVal || "--"} • Last Brushed: ${lastBrushedLabel}`;
       } else {
-        statusEl.textContent = "Hygiene sensors: map Last Brushed or Last Showered in Settings if desired.";
+        statusEl.textContent = `Last Brushed: ${lastBrushedLabel} • Map toothbrush sensors in Settings for live sync.`;
       }
+
+      if (mVal && document.getElementById("brush-mode")) {
+        const modeSel = document.getElementById("brush-mode");
+        const matchOpt = Array.from(modeSel.options).find(o => o.value.toLowerCase() === String(mVal).toLowerCase());
+        if (matchOpt) modeSel.value = matchOpt.value;
+      }
+
+      const isActiveBrushing = ["brushing", "on", "active", "running", "cleaning"].includes(stVal);
+      if (isActiveBrushing && !brushRunning) {
+        brushPerSec = Math.max(5, Number(document.getElementById("brush-per-sec").value || 30));
+        brushRunning = true;
+        if (!brushInterval) {
+          brushInterval = setInterval(() => {
+            brushElapsedTotal += 1;
+            brushQuadRemaining -= 1;
+            if (brushQuadRemaining <= 0) {
+              if (brushActiveQuad < 3) {
+                brushActiveQuad += 1;
+                brushQuadRemaining = brushPerSec;
+              } else {
+                clearInterval(brushInterval);
+                brushInterval = null;
+                brushRunning = false;
+                brushQuadRemaining = 0;
+                renderBrushTimerUi();
+                logCurrentBrushSession(true);
+                return;
+              }
+            }
+            renderBrushTimerUi();
+          }, 1000);
+        }
+      }
+
+      if (sVal !== null && sVal !== undefined && String(sVal).trim() !== "") {
+        const sNum = parseInt(String(sVal).replace(/[^0-9]/g, ""), 10);
+        if (!Number.isNaN(sNum) && sNum >= 1 && sNum <= 4) {
+          brushActiveQuad = sNum - 1;
+        }
+      }
+      if (tVal !== null && tVal !== undefined && String(tVal).trim() !== "") {
+        const tNum = parseInt(String(tVal).replace(/[^0-9]/g, ""), 10);
+        if (!Number.isNaN(tNum) && tNum >= 0) {
+          brushElapsedTotal = tNum;
+          brushQuadRemaining = Math.max(0, brushPerSec - (tNum % brushPerSec));
+        }
+      }
+      renderBrushTimerUi();
 
       const listEl = document.getElementById("oralb-history-list");
       const logs = oralbSummary.logs || [];
@@ -6248,6 +6435,7 @@ def ui() -> str:
     }
 
     async function refreshAll() {
+      await loadOralb();
       await refreshTelemetry();
       await loadCharts();
     }
