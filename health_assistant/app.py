@@ -2946,8 +2946,8 @@ def coach_generate_plan(
 # ---------------- Web UI ----------------
 
 @app.get("/", response_class=HTMLResponse)
-def ui() -> str:
-    return """<!DOCTYPE html>
+def ui() -> HTMLResponse:
+    html_content = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -3521,7 +3521,7 @@ def ui() -> str:
       </div>
       <div class="brand-row">
         <button type="button" class="theme-btn" id="theme-toggle-btn" onclick="toggleTheme()">Light Mode</button>
-        <div class="user-badge" id="signed-in-user-badge" onclick="switchTab('profile')" title="Open User Profile" style="cursor: pointer;">
+        <div class="user-badge" id="tab-profile" onclick="switchTab('profile')" title="Open User Profile" style="cursor: pointer;">
           <div class="avatar-circle" id="user-avatar-wrap">HA</div>
           <span id="signed-in-user-name">Loading user...</span>
         </div>
@@ -4197,7 +4197,10 @@ def ui() -> str:
     <div id="view-profile" class="view">
       <div class="grid">
         <div class="card">
-          <h2>User Profile, Targets &amp; Sleep Schedule</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
+            <h2 style="margin: 0;">User Profile, Targets &amp; Sleep Schedule</h2>
+            <button type="button" class="small secondary" onclick="switchTab('settings')">Sensor Settings</button>
+          </div>
           <div class="muted" id="ha-user-meta">Linked automatically to your signed-in Home Assistant account.</div>
           <form id="user-profile-form">
             <div class="row-2">
@@ -4417,8 +4420,10 @@ def ui() -> str:
 
     function switchTab(tabName) {
       ["dashboard", "builder", "live", "sleep", "hygiene", "food", "profile", "settings"].forEach(t => {
-        document.getElementById(`view-${t}`).classList.toggle("active", t === tabName);
-        document.getElementById(`tab-${t}`).classList.toggle("active", t === tabName);
+        const vEl = document.getElementById(`view-${t}`);
+        if (vEl) vEl.classList.toggle("active", t === tabName);
+        const tEl = document.getElementById(`tab-${t}`);
+        if (tEl) tEl.classList.toggle("active", t === tabName);
       });
       if (tabName === "dashboard") {
         renderDashboardRecoveryMap();
@@ -6535,3 +6540,11 @@ def ui() -> str:
 </body>
 </html>
 """
+    return HTMLResponse(
+        content=html_content,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
