@@ -30,6 +30,11 @@ DEFAULT_ENTITIES: dict[str, str] = {
     "active_calories": "",
     "hrv": "",
     "sleep_hours": "",
+    "sleep_fell_asleep": "",
+    "sleep_woke_up": "",
+    "sleep_latency_min": "",
+    "sleep_awake_min": "",
+    "sleep_out_of_bed_min": "",
     "steps": "",
     "oralb_state": "",
     "oralb_time": "",
@@ -157,15 +162,29 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ha_user_id TEXT NOT NULL DEFAULT 'default',
                 sleep_date TEXT NOT NULL,
+                fell_asleep_time TEXT DEFAULT '',
+                wake_up_time TEXT DEFAULT '',
+                time_to_fall_asleep_min REAL DEFAULT 0,
+                time_awake_min REAL DEFAULT 0,
+                time_to_get_out_of_bed_min REAL DEFAULT 0,
                 duration_hours REAL NOT NULL DEFAULT 0,
                 sleep_score INTEGER,
+                light_hours REAL DEFAULT 0,
                 deep_hours REAL DEFAULT 0,
                 rem_hours REAL DEFAULT 0,
+                efficiency_pct REAL DEFAULT 0,
                 notes TEXT DEFAULT '',
                 logged_at TEXT NOT NULL
             )
             """
         )
+        ensure_column(conn, "sleep_logs", "fell_asleep_time", "TEXT DEFAULT ''")
+        ensure_column(conn, "sleep_logs", "wake_up_time", "TEXT DEFAULT ''")
+        ensure_column(conn, "sleep_logs", "time_to_fall_asleep_min", "REAL DEFAULT 0")
+        ensure_column(conn, "sleep_logs", "time_awake_min", "REAL DEFAULT 0")
+        ensure_column(conn, "sleep_logs", "time_to_get_out_of_bed_min", "REAL DEFAULT 0")
+        ensure_column(conn, "sleep_logs", "light_hours", "REAL DEFAULT 0")
+        ensure_column(conn, "sleep_logs", "efficiency_pct", "REAL DEFAULT 0")
 
         conn.execute(
             """
@@ -491,6 +510,11 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
         (ha_user_id, "active_calories", "Active Calories", "", "kcal", 0),
         (ha_user_id, "hrv", "HRV", "", "ms", 0),
         (ha_user_id, "sleep_hours", "Sleep Duration", "", "h", 0),
+        (ha_user_id, "sleep_fell_asleep", "Fell Asleep Time", "", "", 0),
+        (ha_user_id, "sleep_woke_up", "Woke Up Time", "", "", 0),
+        (ha_user_id, "sleep_latency_min", "Time to Fall Asleep", "", "min", 0),
+        (ha_user_id, "sleep_awake_min", "Time Awake in Night", "", "min", 0),
+        (ha_user_id, "sleep_out_of_bed_min", "Time to Get Out of Bed", "", "min", 0),
         (ha_user_id, "steps", "Daily Steps", "", "steps", 0),
         (ha_user_id, "oralb_state", "Toothbrush Status", "", "", 0),
         (ha_user_id, "oralb_time", "Toothbrush Time", "", "s", 0),
@@ -940,8 +964,14 @@ class ManualMetricPoint(BaseModel):
 
 class SleepLogCreate(BaseModel):
     sleep_date: str = Field(..., min_length=8, max_length=20)
-    duration_hours: float = Field(..., gt=0, le=24)
+    fell_asleep_time: str = Field(default="", max_length=20)
+    wake_up_time: str = Field(default="", max_length=20)
+    time_to_fall_asleep_min: float = Field(default=0.0, ge=0, le=600)
+    time_awake_min: float = Field(default=0.0, ge=0, le=600)
+    time_to_get_out_of_bed_min: float = Field(default=0.0, ge=0, le=600)
+    duration_hours: float | None = Field(default=None, ge=0, le=24)
     sleep_score: int | None = Field(default=None, ge=0, le=100)
+    light_hours: float = Field(default=0.0, ge=0, le=16)
     deep_hours: float = Field(default=0.0, ge=0, le=12)
     rem_hours: float = Field(default=0.0, ge=0, le=12)
     notes: str = Field(default="", max_length=500)
@@ -1160,7 +1190,172 @@ def get_user_avatar(
         raise HTTPException(status_code=502, detail=f"Failed to load avatar: {exc}") from exc
 
 
-# ---------------- Sleep Logs & Schedule ----------------
+# ---------------- Sleep Logs, Sensors & Google-Health-Style Analysis ----------------
+
+def _parse_hhmm_minutes(val: str) -> int | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    m = re.search(r"(\d{1,2}):(\d{2})", s)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return hh * 60 + mm
+    return None
+
+
+def _extract_hhmm_str(raw_state: Any) -> str:
+    if raw_state is None:
+        return ""
+    s = str(raw_state).strip()
+    if not s or s.lower() in ("unknown", "unavailable", "none", "null"):
+        return ""
+    if "T" in s or " " in s:
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt.strftime("%H:%M")
+        except ValueError:
+            pass
+    m = re.search(r"(\d{1,2}):(\d{2})", s)
+    if m:
+        return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+    return ""
+
+
+def _circular_minute_diff(a_min: int, b_min: int) -> int:
+    diff = abs(a_min - b_min) % 1440
+    return min(diff, 1440 - diff)
+
+
+def compute_sleep_analysis_and_score(
+    duration_hours: float,
+    fell_asleep_time: str = "",
+    wake_up_time: str = "",
+    latency_min: float = 0.0,
+    awake_min: float = 0.0,
+    out_of_bed_min: float = 0.0,
+    deep_hours: float = 0.0,
+    rem_hours: float = 0.0,
+    light_hours: float = 0.0,
+    bedtime_target: str = "22:30",
+    wake_target: str = "06:30",
+) -> dict[str, Any]:
+    # Derive duration from fell_asleep_time -> wake_up_time minus awake_min if duration not explicitly given
+    fa_m = _parse_hhmm_minutes(fell_asleep_time)
+    wu_m = _parse_hhmm_minutes(wake_up_time)
+    calc_dur = float(duration_hours or 0.0)
+    if calc_dur <= 0 and fa_m is not None and wu_m is not None:
+        span_min = (wu_m - fa_m) % 1440
+        asleep_min = max(0.0, span_min - float(awake_min or 0.0))
+        calc_dur = round(asleep_min / 60.0, 2)
+
+    asleep_mins = max(0.0, calc_dur * 60.0)
+    in_bed_mins = asleep_mins + max(0.0, float(latency_min or 0.0)) + max(0.0, float(awake_min or 0.0)) + max(0.0, float(out_of_bed_min or 0.0))
+    efficiency_pct = round((asleep_mins / in_bed_mins) * 100.0, 1) if in_bed_mins > 0 else 0.0
+
+    # 1. Duration Score (max 40 pts; optimal 7.5 - 9.0h)
+    if calc_dur <= 0:
+        dur_pts = 0.0
+    elif 7.5 <= calc_dur <= 9.0:
+        dur_pts = 40.0
+    elif calc_dur < 7.5:
+        dur_pts = max(0.0, 40.0 * (calc_dur / 7.5))
+    else:
+        dur_pts = max(20.0, 40.0 - (calc_dur - 9.0) * 6.0)
+
+    # 2. Sleep Efficiency & Continuity Score (max 25 pts: latency + WASO + efficiency)
+    lat = max(0.0, float(latency_min or 0.0))
+    awk = max(0.0, float(awake_min or 0.0))
+    oob = max(0.0, float(out_of_bed_min or 0.0))
+
+    lat_pts = 10.0 if lat <= 20 else max(0.0, 10.0 - (lat - 20.0) * 0.25)
+    awk_pts = 10.0 if awk <= 15 else max(0.0, 10.0 - (awk - 15.0) * 0.2)
+    oob_pts = 5.0 if oob <= 15 else max(0.0, 5.0 - (oob - 15.0) * 0.15)
+    continuity_pts = round(lat_pts + awk_pts + oob_pts, 1)
+
+    # 3. Restorative Stages Score (max 20 pts: Deep ~15-25%, REM ~20-25%)
+    deep_h = max(0.0, float(deep_hours or 0.0))
+    rem_h = max(0.0, float(rem_hours or 0.0))
+    light_h = max(0.0, float(light_hours or 0.0))
+    if calc_dur > 0 and (deep_h > 0 or rem_h > 0):
+        if light_h <= 0:
+            light_h = round(max(0.0, calc_dur - deep_h - rem_h), 2)
+        deep_pct = (deep_h / calc_dur) * 100.0
+        rem_pct = (rem_h / calc_dur) * 100.0
+        deep_score = 10.0 if 15.0 <= deep_pct <= 28.0 else max(2.0, 10.0 - abs(deep_pct - 20.0) * 0.4)
+        rem_score = 10.0 if 18.0 <= rem_pct <= 28.0 else max(2.0, 10.0 - abs(rem_pct - 22.0) * 0.4)
+        stages_pts = round(deep_score + rem_score, 1)
+    else:
+        # Neutral baseline when stage breakdown isn't supplied
+        stages_pts = 14.0 if calc_dur > 0 else 0.0
+        if calc_dur > 0 and light_h <= 0:
+            light_h = round(calc_dur, 2)
+
+    # 4. Schedule Consistency Score (max 15 pts vs target bedtime & wake time)
+    bt_m = _parse_hhmm_minutes(bedtime_target)
+    wt_m = _parse_hhmm_minutes(wake_target)
+    if fa_m is not None and bt_m is not None and wu_m is not None and wt_m is not None:
+        bed_dev = _circular_minute_diff(fa_m, bt_m)
+        wake_dev = _circular_minute_diff(wu_m, wt_m)
+        avg_dev = (bed_dev + wake_dev) / 2.0
+        consistency_pts = 15.0 if avg_dev <= 20 else max(0.0, round(15.0 - (avg_dev - 20.0) * 0.15, 1))
+    else:
+        consistency_pts = 11.0 if calc_dur > 0 else 0.0
+
+    total_score = int(round(min(100.0, max(0.0, dur_pts + continuity_pts + stages_pts + consistency_pts))))
+
+    if total_score >= 85:
+        rating = "Excellent"
+    elif total_score >= 70:
+        rating = "Good"
+    elif total_score >= 55:
+        rating = "Fair"
+    else:
+        rating = "Needs Attention"
+
+    insights: list[str] = []
+    if calc_dur < 7.0:
+        insights.append(f"Total sleep ({calc_dur}h) was below the 7.5h restorative target.")
+    elif calc_dur >= 7.5:
+        insights.append(f"Great sleep duration ({calc_dur}h) within your optimal recovery window.")
+
+    if lat > 25:
+        insights.append(f"Took {int(round(lat))} min to fall asleep — consider winding down 30 min earlier.")
+    elif lat > 0:
+        insights.append(f"Healthy sleep onset latency ({int(round(lat))} min).")
+
+    if awk > 25:
+        insights.append(f"{int(round(awk))} min awake during the night reduced sleep efficiency to {efficiency_pct}%.")
+    elif in_bed_mins > 0:
+        insights.append(f"Strong sleep efficiency at {efficiency_pct}%.")
+
+    if oob > 20:
+        insights.append(f"Spent {int(round(oob))} min in bed after waking — morning light exposure can help.")
+
+    if calc_dur > 0 and (deep_h > 0 or rem_h > 0):
+        d_pct = round((deep_h / calc_dur) * 100.0)
+        r_pct = round((rem_h / calc_dur) * 100.0)
+        insights.append(f"Stages: {d_pct}% Deep ({deep_h}h) & {r_pct}% REM ({rem_h}h).")
+
+    return {
+        "duration_hours": round(calc_dur, 2),
+        "light_hours": round(light_h, 2),
+        "deep_hours": round(deep_h, 2),
+        "rem_hours": round(rem_h, 2),
+        "efficiency_pct": efficiency_pct,
+        "computed_score": total_score,
+        "rating": rating,
+        "breakdown": {
+            "duration_pts": round(dur_pts, 1),
+            "continuity_pts": continuity_pts,
+            "stages_pts": stages_pts,
+            "consistency_pts": consistency_pts,
+        },
+        "insights": insights,
+    }
+
 
 @app.get("/api/sleep")
 def get_sleep_summary(
@@ -1170,6 +1365,33 @@ def get_sleep_summary(
 ) -> dict[str, Any]:
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
+    cfg_map = {c["metric_key"]: c for c in get_configured_entities(uid)}
+
+    sleep_keys = (
+        "sleep_hours",
+        "sleep_fell_asleep",
+        "sleep_woke_up",
+        "sleep_latency_min",
+        "sleep_awake_min",
+        "sleep_out_of_bed_min",
+    )
+    ha_live: dict[str, Any] = {}
+    for k in sleep_keys:
+        ent = (cfg_map.get(k, {}).get("entity_id") or "").strip()
+        if not ent:
+            ha_live[k] = {"entity_id": "", "state": None, "numeric": None}
+            continue
+        try:
+            st = get_ha_state(ent)
+            raw_s = st.get("state")
+            ha_live[k] = {
+                "entity_id": ent,
+                "state": raw_s,
+                "numeric": parse_float_or_none(raw_s),
+            }
+        except HTTPException:
+            ha_live[k] = {"entity_id": ent, "state": "error", "numeric": None}
+
     with get_conn() as conn:
         logs = [
             dict(r)
@@ -1187,21 +1409,86 @@ def get_sleep_summary(
         ]
 
     trend = []
+    score_trend = []
     for l in reversed(logs):
         trend.append({
             "value": l["duration_hours"],
             "recorded_at": f"{l['sleep_date']}T07:00:00Z",
         })
+        if l.get("sleep_score") is not None:
+            score_trend.append({
+                "value": l["sleep_score"],
+                "recorded_at": f"{l['sleep_date']}T07:00:00Z",
+            })
     if not trend and hist_rows:
         trend = list(reversed(hist_rows))
 
+    bed_t = user.get("bedtime_target") or "22:30"
+    wake_t = user.get("wake_target") or "06:30"
+
+    # Build live sensor preview / analysis if sensors are assigned
+    s_fa = _extract_hhmm_str(ha_live["sleep_fell_asleep"]["state"])
+    s_wu = _extract_hhmm_str(ha_live["sleep_woke_up"]["state"])
+    s_dur = ha_live["sleep_hours"]["numeric"] or 0.0
+    s_lat = ha_live["sleep_latency_min"]["numeric"] or 0.0
+    s_awk = ha_live["sleep_awake_min"]["numeric"] or 0.0
+    s_oob = ha_live["sleep_out_of_bed_min"]["numeric"] or 0.0
+
+    sensor_preview = compute_sleep_analysis_and_score(
+        duration_hours=s_dur,
+        fell_asleep_time=s_fa,
+        wake_up_time=s_wu,
+        latency_min=s_lat,
+        awake_min=s_awk,
+        out_of_bed_min=s_oob,
+        bedtime_target=bed_t,
+        wake_target=wake_t,
+    )
+    sensor_preview["fell_asleep_time"] = s_fa
+    sensor_preview["wake_up_time"] = s_wu
+    sensor_preview["time_to_fall_asleep_min"] = s_lat
+    sensor_preview["time_awake_min"] = s_awk
+    sensor_preview["time_to_get_out_of_bed_min"] = s_oob
+
     latest_log = logs[0] if logs else None
+    if latest_log:
+        latest_analysis = compute_sleep_analysis_and_score(
+            duration_hours=float(latest_log.get("duration_hours") or 0),
+            fell_asleep_time=latest_log.get("fell_asleep_time") or "",
+            wake_up_time=latest_log.get("wake_up_time") or "",
+            latency_min=float(latest_log.get("time_to_fall_asleep_min") or 0),
+            awake_min=float(latest_log.get("time_awake_min") or 0),
+            out_of_bed_min=float(latest_log.get("time_to_get_out_of_bed_min") or 0),
+            deep_hours=float(latest_log.get("deep_hours") or 0),
+            rem_hours=float(latest_log.get("rem_hours") or 0),
+            light_hours=float(latest_log.get("light_hours") or 0),
+            bedtime_target=bed_t,
+            wake_target=wake_t,
+        )
+        if latest_log.get("sleep_score") is not None:
+            latest_analysis["computed_score"] = int(latest_log["sleep_score"])
+    else:
+        latest_analysis = sensor_preview if sensor_preview["duration_hours"] > 0 else None
+
+    # 7-night averages
+    recent_7 = logs[:7]
+    avg_7d = {
+        "duration_hours": round(sum(float(x.get("duration_hours") or 0) for x in recent_7) / len(recent_7), 2) if recent_7 else None,
+        "sleep_score": round(sum(float(x.get("sleep_score") or 0) for x in recent_7 if x.get("sleep_score") is not None) / max(1, len([x for x in recent_7 if x.get("sleep_score") is not None]))) if any(x.get("sleep_score") is not None for x in recent_7) else None,
+        "efficiency_pct": round(sum(float(x.get("efficiency_pct") or 0) for x in recent_7) / len(recent_7), 1) if recent_7 else None,
+    }
+
     return {
-        "bedtime_target": user.get("bedtime_target") or "22:30",
-        "wake_target": user.get("wake_target") or "06:30",
+        "bedtime_target": bed_t,
+        "wake_target": wake_t,
+        "ha_live": ha_live,
+        "sensor_preview": sensor_preview,
         "latest": latest_log,
+        "latest_analysis": latest_analysis,
+        "avg_7d": avg_7d,
         "logs": logs,
         "trend": trend,
+        "score_trend": score_trend,
     }
 
 
@@ -1215,20 +1502,51 @@ def create_sleep_log(
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    analysis = compute_sleep_analysis_and_score(
+        duration_hours=float(payload.duration_hours or 0.0),
+        fell_asleep_time=payload.fell_asleep_time.strip(),
+        wake_up_time=payload.wake_up_time.strip(),
+        latency_min=float(payload.time_to_fall_asleep_min or 0.0),
+        awake_min=float(payload.time_awake_min or 0.0),
+        out_of_bed_min=float(payload.time_to_get_out_of_bed_min or 0.0),
+        deep_hours=float(payload.deep_hours or 0.0),
+        rem_hours=float(payload.rem_hours or 0.0),
+        light_hours=float(payload.light_hours or 0.0),
+        bedtime_target=user.get("bedtime_target") or "22:30",
+        wake_target=user.get("wake_target") or "06:30",
+    )
+    final_duration = analysis["duration_hours"]
+    if final_duration <= 0:
+        raise HTTPException(status_code=400, detail="Enter either sleep duration or valid fell-asleep and wake-up times.")
+
+    final_score = payload.sleep_score if payload.sleep_score is not None else analysis["computed_score"]
+
     with get_conn() as conn:
         cur = conn.execute(
             """
-            INSERT INTO sleep_logs
-                (ha_user_id, sleep_date, duration_hours, sleep_score, deep_hours, rem_hours, notes, logged_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO sleep_logs (
+                ha_user_id, sleep_date, fell_asleep_time, wake_up_time,
+                time_to_fall_asleep_min, time_awake_min, time_to_get_out_of_bed_min,
+                duration_hours, sleep_score, light_hours, deep_hours, rem_hours,
+                efficiency_pct, notes, logged_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 uid,
                 payload.sleep_date.strip()[:10],
-                float(payload.duration_hours),
-                payload.sleep_score,
-                float(payload.deep_hours),
-                float(payload.rem_hours),
+                payload.fell_asleep_time.strip(),
+                payload.wake_up_time.strip(),
+                float(payload.time_to_fall_asleep_min or 0.0),
+                float(payload.time_awake_min or 0.0),
+                float(payload.time_to_get_out_of_bed_min or 0.0),
+                final_duration,
+                final_score,
+                analysis["light_hours"],
+                analysis["deep_hours"],
+                analysis["rem_hours"],
+                analysis["efficiency_pct"],
                 payload.notes.strip(),
                 now_iso,
             ),
@@ -1236,18 +1554,56 @@ def create_sleep_log(
         conn.commit()
         row_id = cur.lastrowid
 
-    record_metric_point(uid, "sleep_hours", "sleep_log", float(payload.duration_hours), "h", allow_duplicate_consecutive=True)
+    record_metric_point(uid, "sleep_hours", "sleep_log", final_duration, "h", allow_duplicate_consecutive=True)
     fire_ha_event(
         "health_assistant_sleep_logged",
         {
             "user_id": uid,
             "user_name": user["display_name"],
             "sleep_date": payload.sleep_date.strip()[:10],
-            "duration_hours": payload.duration_hours,
-            "sleep_score": payload.sleep_score,
+            "fell_asleep_time": payload.fell_asleep_time.strip(),
+            "wake_up_time": payload.wake_up_time.strip(),
+            "duration_hours": final_duration,
+            "sleep_score": final_score,
+            "efficiency_pct": analysis["efficiency_pct"],
         },
     )
-    return {"id": row_id, "sleep_date": payload.sleep_date.strip()[:10], "duration_hours": payload.duration_hours}
+    return {
+        "id": row_id,
+        "sleep_date": payload.sleep_date.strip()[:10],
+        "duration_hours": final_duration,
+        "sleep_score": final_score,
+        "analysis": analysis,
+    }
+
+
+@app.post("/api/sleep/sync-sensors")
+def sync_sleep_from_sensors(
+    sleep_date: str | None = None,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    summary = get_sleep_summary(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    prev = summary.get("sensor_preview") or {}
+    if float(prev.get("duration_hours") or 0) <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Sleep sensors do not currently report enough data (fell asleep / wake up or duration) to log.",
+        )
+    target_date = (sleep_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()[:10]
+    payload = SleepLogCreate(
+        sleep_date=target_date,
+        fell_asleep_time=prev.get("fell_asleep_time") or "",
+        wake_up_time=prev.get("wake_up_time") or "",
+        time_to_fall_asleep_min=float(prev.get("time_to_fall_asleep_min") or 0),
+        time_awake_min=float(prev.get("time_awake_min") or 0),
+        time_to_get_out_of_bed_min=float(prev.get("time_to_get_out_of_bed_min") or 0),
+        duration_hours=float(prev.get("duration_hours") or 0),
+        sleep_score=int(prev.get("computed_score") or 0),
+        notes="Synced from Home Assistant sleep sensors",
+    )
+    return create_sleep_log(payload, x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
 
 
 @app.delete("/api/sleep/{sleep_id}")
@@ -3967,40 +4323,110 @@ def ui() -> HTMLResponse:
     <div id="view-sleep" class="view">
       <div class="stats-grid" id="sleep-kpi-strip" style="margin-bottom: 16px;"></div>
 
+      <!-- Google Health Style Sleep Score & Analysis Card -->
       <div class="grid">
         <div class="card">
-          <h2>Sleep Trend</h2>
-          <div class="muted">Recent sleep duration (hours)</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h2 style="margin: 0;">Sleep Analysis &amp; Score</h2>
+            <span class="badge" id="sleep-rating-badge">--</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 18px; margin-top: 12px; flex-wrap: wrap;">
+            <div style="position: relative; width: 108px; height: 108px; flex-shrink: 0;">
+              <svg viewBox="0 0 100 100" style="width: 108px; height: 108px; transform: rotate(-90deg);">
+                <circle cx="50" cy="50" r="42" fill="none" stroke="var(--border)" stroke-width="9" />
+                <circle id="sleep-score-ring" cx="50" cy="50" r="42" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="round" stroke-dasharray="263.9" stroke-dashoffset="263.9" />
+              </svg>
+              <div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+                <span id="sleep-score-ring-val" style="font-size: 1.55rem; font-weight: 800; line-height: 1;">--</span>
+                <span class="muted" style="font-size: 0.7rem;">SCORE</span>
+              </div>
+            </div>
+            <div style="flex: 1; min-width: 190px;" id="sleep-score-breakdown"></div>
+          </div>
+
+          <div style="margin-top: 14px;">
+            <div style="display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px;">
+              <span>Sleep Stages &amp; Awake Time</span>
+              <span id="sleep-efficiency-label">Efficiency: --</span>
+            </div>
+            <div id="sleep-stage-bar" style="display: flex; width: 100%; height: 12px; border-radius: 999px; overflow: hidden; background: var(--border);"></div>
+            <div class="legend-row" style="justify-content: flex-start; margin-top: 6px;" id="sleep-stage-legend"></div>
+          </div>
+
+          <div id="sleep-insights-list" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px;"></div>
+        </div>
+
+        <div class="card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h2 style="margin: 0;">Live Sleep Sensors</h2>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="small secondary" onclick="fillFormFromSleepSensors()">Fill Form</button>
+              <button type="button" class="small" onclick="logSleepFromSensors()">Log From Sensors</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-top: 4px;">Map these sensors in Settings to auto-detect sleep onset, wake-up, latency, awakenings &amp; out-of-bed delay.</div>
+          <div id="sleep-live-sensors-grid" style="margin-top: 10px;"></div>
+          <div class="muted" id="sleep-sensor-msg" style="margin-top: 8px;"></div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Sleep Duration &amp; Score Trend</h2>
+          <div class="muted">Duration in hours (orange)</div>
           <svg id="sleep-chart" class="chart" viewBox="0 0 420 180"></svg>
         </div>
 
         <div class="card">
           <h2>Log Sleep Session</h2>
           <form id="sleep-form">
-            <div class="row-2">
+            <div class="row-3">
               <div>
                 <label>Sleep Date</label>
                 <input id="sl-date" type="date" required />
               </div>
               <div>
-                <label>Duration (hours)</label>
-                <input id="sl-duration" type="number" step="0.1" placeholder="7.5" required />
+                <label>Fell Asleep Time</label>
+                <input id="sl-fell-asleep" type="time" oninput="recalcSleepFormPreview()" />
+              </div>
+              <div>
+                <label>Wake Up Time</label>
+                <input id="sl-wake-up" type="time" oninput="recalcSleepFormPreview()" />
               </div>
             </div>
             <div class="row-3">
               <div>
-                <label>Sleep Score (0-100)</label>
-                <input id="sl-score" type="number" min="0" max="100" placeholder="84" />
+                <label>To Fall Asleep (min)</label>
+                <input id="sl-latency" type="number" min="0" max="600" value="15" oninput="recalcSleepFormPreview()" />
               </div>
               <div>
-                <label>Deep Sleep (h)</label>
+                <label>Time Awake (min)</label>
+                <input id="sl-awake" type="number" min="0" max="600" value="10" oninput="recalcSleepFormPreview()" />
+              </div>
+              <div>
+                <label>To Get Out of Bed (min)</label>
+                <input id="sl-out-of-bed" type="number" min="0" max="600" value="10" oninput="recalcSleepFormPreview()" />
+              </div>
+            </div>
+            <div class="row-4">
+              <div>
+                <label>Duration (h)</label>
+                <input id="sl-duration" type="number" step="0.1" placeholder="Auto or 7.5" />
+              </div>
+              <div>
+                <label>Deep (h)</label>
                 <input id="sl-deep" type="number" step="0.1" value="0" />
               </div>
               <div>
-                <label>REM Sleep (h)</label>
+                <label>REM (h)</label>
                 <input id="sl-rem" type="number" step="0.1" value="0" />
               </div>
+              <div>
+                <label>Score (auto if blank)</label>
+                <input id="sl-score" type="number" min="0" max="100" placeholder="Auto" />
+              </div>
             </div>
+            <div class="muted" id="sl-calc-hint" style="margin-top: 6px;"></div>
             <label>Notes (optional)</label>
             <input id="sl-notes" placeholder="e.g. Woke up refreshed" />
             <button type="submit">Save Sleep Entry</button>
@@ -4565,7 +4991,7 @@ def ui() -> HTMLResponse:
       const activityKeys = ["hrv", "sleep_hours", "steps"].filter(hasAssignedSensor);
       const hygieneKeys = ["last_brushed", "last_showered"].filter(hasAssignedSensor);
 
-      const known = new Set(["live_hr", "resting_hr", "bp_systolic", "bp_diastolic", "weight", "body_fat", "active_calories", "hrv", "sleep_hours", "steps", "oralb_state", "oralb_time", "oralb_sector", "oralb_mode", "last_brushed", "last_showered"]);
+      const known = new Set(["live_hr", "resting_hr", "bp_systolic", "bp_diastolic", "weight", "body_fat", "active_calories", "hrv", "sleep_hours", "sleep_fell_asleep", "sleep_woke_up", "sleep_latency_min", "sleep_awake_min", "sleep_out_of_bed_min", "steps", "oralb_state", "oralb_time", "oralb_sector", "oralb_mode", "last_brushed", "last_showered"]);
       const extraAssignedKeys = (orderedKeys || Object.keys(mergedMetrics)).filter(k => !known.has(k) && hasAssignedSensor(k));
 
       const renderGroup = (title, keys) => {
@@ -4598,38 +5024,155 @@ def ui() -> HTMLResponse:
       grid.innerHTML = cardsHtml || `<div class="muted">No sensors assigned yet — map sensors in Settings to show them here.</div>`;
     }
 
-    // ---------- Sleep Tab ----------
+    // ---------- Sleep Tab & Google-Health-Style Analysis ----------
+    function computeDraftSleepHours() {
+      const fa = document.getElementById("sl-fell-asleep").value;
+      const wu = document.getElementById("sl-wake-up").value;
+      const awk = Number(document.getElementById("sl-awake").value || 0);
+      if (!fa || !wu) return null;
+      const [fh, fm] = fa.split(":").map(Number);
+      const [wh, wm] = wu.split(":").map(Number);
+      if (Number.isNaN(fh) || Number.isNaN(wh)) return null;
+      let span = (wh * 60 + wm) - (fh * 60 + fm);
+      if (span <= 0) span += 1440;
+      const netMins = Math.max(0, span - awk);
+      return Math.round((netMins / 60) * 100) / 100;
+    }
+
+    function recalcSleepFormPreview() {
+      const autoHrs = computeDraftSleepHours();
+      const hint = document.getElementById("sl-calc-hint");
+      if (autoHrs !== null) {
+        document.getElementById("sl-duration").value = autoHrs;
+        hint.textContent = `Calculated net sleep duration: ${autoHrs}h (awake time subtracted). Score will auto-calculate if left blank.`;
+      } else {
+        hint.textContent = "Enter Fell Asleep & Wake Up times to auto-calculate net sleep duration and sleep score.";
+      }
+    }
+
     function renderSleepTab() {
       const latest = sleepSummary.latest;
+      const analysis = sleepSummary.latest_analysis;
+      const avg7 = sleepSummary.avg_7d || {};
       const bedT = sleepSummary.bedtime_target || activeUser.bedtime_target || "22:30";
       const wakeT = sleepSummary.wake_target || activeUser.wake_target || "06:30";
 
-      const lastDur = latest ? `${latest.duration_hours} h` : "--";
-      const lastScore = latest && latest.sleep_score !== null && latest.sleep_score !== undefined ? `${latest.sleep_score}` : "--";
-      const lastStages = latest ? `Deep ${latest.deep_hours || 0}h • REM ${latest.rem_hours || 0}h` : "No stages logged";
+      const lastDur = latest ? `${latest.duration_hours} h` : (analysis ? `${analysis.duration_hours} h` : "--");
+      const lastWindow = latest && (latest.fell_asleep_time || latest.wake_up_time)
+        ? `${latest.fell_asleep_time || "?"} → ${latest.wake_up_time || "?"}`
+        : (latest ? latest.sleep_date : "No entry yet");
+      const lastScore = analysis ? `${analysis.computed_score}` : "--";
+      const effText = analysis ? `Efficiency ${analysis.efficiency_pct}%` : "No stages logged";
+      const avg7Text = avg7.duration_hours !== null && avg7.duration_hours !== undefined
+        ? `${avg7.duration_hours} h`
+        : "--";
 
       document.getElementById("sleep-kpi-strip").innerHTML = `
         <div class="stat-box">
           <div class="stat-label">Last Night Sleep</div>
           <div class="stat-val">${lastDur}</div>
-          <div class="stat-sub">${latest ? latest.sleep_date : "No entry yet"}</div>
+          <div class="stat-sub">${lastWindow}</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">Sleep Score</div>
-          <div class="stat-val">${lastScore}</div>
-          <div class="stat-sub">${lastStages}</div>
+          <div class="stat-val">${lastScore} / 100</div>
+          <div class="stat-sub">${effText}</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">Scheduled Bedtime</div>
-          <div class="stat-val">${bedT}</div>
-          <div class="stat-sub">Edit in Settings</div>
+          <div class="stat-label">7-Day Average</div>
+          <div class="stat-val">${avg7Text}</div>
+          <div class="stat-sub">${avg7.sleep_score ? "Avg score: " + avg7.sleep_score : "Target: " + bedT + "–" + wakeT}</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">Scheduled Wake Time</div>
-          <div class="stat-val">${wakeT}</div>
-          <div class="stat-sub">Edit in Settings</div>
+          <div class="stat-label">Target Window</div>
+          <div class="stat-val">${bedT} – ${wakeT}</div>
+          <div class="stat-sub">Edit in Profile</div>
         </div>
       `;
+
+      // Render Sleep Score Ring & Breakdown
+      const ringCircle = document.getElementById("sleep-score-ring");
+      const ringVal = document.getElementById("sleep-score-ring-val");
+      const ratingBadge = document.getElementById("sleep-rating-badge");
+      const breakdownEl = document.getElementById("sleep-score-breakdown");
+      const stageBarEl = document.getElementById("sleep-stage-bar");
+      const stageLegendEl = document.getElementById("sleep-stage-legend");
+      const effLabelEl = document.getElementById("sleep-efficiency-label");
+      const insightsEl = document.getElementById("sleep-insights-list");
+
+      if (analysis && analysis.duration_hours > 0) {
+        const sc = Math.max(0, Math.min(100, Number(analysis.computed_score || 0)));
+        const circ = 263.9;
+        ringCircle.style.strokeDashoffset = (circ * (1 - sc / 100)).toFixed(1);
+        ringVal.textContent = sc;
+        ratingBadge.textContent = analysis.rating || "Good";
+        ratingBadge.className = `badge ${sc >= 75 ? "ok" : (sc >= 55 ? "" : "warn")}`;
+
+        const bd = analysis.breakdown || {};
+        breakdownEl.innerHTML = `
+          <div class="metric-row"><span class="metric-name">Duration (max 40)</span><strong>${bd.duration_pts ?? 0} / 40</strong></div>
+          <div class="metric-row"><span class="metric-name">Continuity &amp; Latency (max 25)</span><strong>${bd.continuity_pts ?? 0} / 25</strong></div>
+          <div class="metric-row"><span class="metric-name">Restorative Stages (max 20)</span><strong>${bd.stages_pts ?? 0} / 20</strong></div>
+          <div class="metric-row"><span class="metric-name">Schedule Consistency (max 15)</span><strong>${bd.consistency_pts ?? 0} / 15</strong></div>
+        `;
+
+        effLabelEl.textContent = `Efficiency: ${analysis.efficiency_pct}%`;
+        const deepH = Number(analysis.deep_hours || 0);
+        const remH = Number(analysis.rem_hours || 0);
+        const lightH = Number(analysis.light_hours || 0);
+        const awakeH = Math.round(((latest ? Number(latest.time_awake_min || 0) : Number(sleepSummary.sensor_preview?.time_awake_min || 0)) / 60) * 100) / 100;
+        const totalSpan = Math.max(0.1, deepH + remH + lightH + awakeH);
+
+        const segs = [
+          { label: "Deep", hrs: deepH, color: "#ea580c" },
+          { label: "REM", hrs: remH, color: "#f97316" },
+          { label: "Light", hrs: lightH, color: "#fdba74" },
+          { label: "Awake", hrs: awakeH, color: "#64748b" },
+        ];
+        stageBarEl.innerHTML = segs.filter(s => s.hrs > 0).map(s =>
+          `<div style="width: ${(s.hrs / totalSpan) * 100}%; background: ${s.color};" title="${s.label}: ${s.hrs}h"></div>`
+        ).join("");
+        stageLegendEl.innerHTML = segs.map(s =>
+          `<span><i class="dot" style="background: ${s.color};"></i>${s.label} (${s.hrs}h)</span>`
+        ).join("");
+
+        const ins = analysis.insights || [];
+        insightsEl.innerHTML = ins.length
+          ? ins.map(txt => `<div class="muted" style="margin-bottom: 4px;">• ${txt}</div>`).join("")
+          : `<div class="muted">Log sleep times and stages to unlock personalized insights.</div>`;
+      } else {
+        ringCircle.style.strokeDashoffset = "263.9";
+        ringVal.textContent = "--";
+        ratingBadge.textContent = "No Data";
+        breakdownEl.innerHTML = `<div class="muted">Log a night of sleep or link your sleep sensors in Settings to generate a Sleep Score.</div>`;
+        effLabelEl.textContent = "Efficiency: --";
+        stageBarEl.innerHTML = "";
+        stageLegendEl.innerHTML = "";
+        insightsEl.innerHTML = "";
+      }
+
+      // Render Live Sleep Sensors Card
+      const live = sleepSummary.ha_live || {};
+      const sensorRows = [
+        { key: "sleep_fell_asleep", label: "Fell Asleep Time", unit: "" },
+        { key: "sleep_woke_up", label: "Woke Up Time", unit: "" },
+        { key: "sleep_latency_min", label: "Time to Fall Asleep", unit: "min" },
+        { key: "sleep_awake_min", label: "Time Awake in Night", unit: "min" },
+        { key: "sleep_out_of_bed_min", label: "Time to Get Out of Bed", unit: "min" },
+        { key: "sleep_hours", label: "Total Sleep Duration", unit: "h" },
+      ];
+      document.getElementById("sleep-live-sensors-grid").innerHTML = sensorRows.map(r => {
+        const item = live[r.key] || {};
+        const valStr = item.state && item.state !== "unknown" && item.state !== "unavailable"
+          ? `${item.state}${r.unit && !String(item.state).includes(r.unit) ? " " + r.unit : ""}`
+          : (item.entity_id ? "Unavailable" : "Not mapped");
+        return `
+          <div class="metric-row">
+            <span class="metric-name">${r.label}</span>
+            <span class="metric-num" style="font-size: 0.94rem;">${valStr}</span>
+          </div>
+        `;
+      }).join("");
 
       drawLineSeries(document.getElementById("sleep-chart"), [
         { points: sleepSummary.trend || [], color: "#f97316" },
@@ -4641,18 +5184,52 @@ def ui() -> HTMLResponse:
         listEl.innerHTML = `<div class="muted">No sleep sessions logged yet.</div>`;
         return;
       }
-      listEl.innerHTML = logs.map(l => `
-        <div class="list-row">
-          <div>
-            <strong>${l.sleep_date}</strong> • <span class="badge">${l.duration_hours} h</span>
-            ${l.sleep_score !== null && l.sleep_score !== undefined ? `<span class="badge ok">Score ${l.sleep_score}</span>` : ""}
-            <br/>
-            <span class="muted">Deep: ${l.deep_hours || 0}h | REM: ${l.rem_hours || 0}h</span>
-            ${l.notes ? `<div class="muted">${l.notes}</div>` : ""}
+      listEl.innerHTML = logs.map(l => {
+        const win = (l.fell_asleep_time || l.wake_up_time)
+          ? ` (${l.fell_asleep_time || "?"} → ${l.wake_up_time || "?"})`
+          : "";
+        return `
+          <div class="list-row">
+            <div>
+              <strong>${l.sleep_date}${win}</strong> • <span class="badge">${l.duration_hours} h</span>
+              ${l.sleep_score !== null && l.sleep_score !== undefined ? `<span class="badge ok">Score ${l.sleep_score}</span>` : ""}
+              ${l.efficiency_pct ? `<span class="badge">Eff ${l.efficiency_pct}%</span>` : ""}
+              <br/>
+              <span class="muted">Onset: ${l.time_to_fall_asleep_min || 0}m | Awake: ${l.time_awake_min || 0}m | Out of bed: ${l.time_to_get_out_of_bed_min || 0}m • Deep: ${l.deep_hours || 0}h | REM: ${l.rem_hours || 0}h</span>
+              ${l.notes ? `<div class="muted">${l.notes}</div>` : ""}
+            </div>
+            <button type="button" class="danger" onclick="deleteSleep(${l.id})">Delete</button>
           </div>
-          <button type="button" class="danger" onclick="deleteSleep(${l.id})">Delete</button>
-        </div>
-      `).join("");
+        `;
+      }).join("");
+    }
+
+    function fillFormFromSleepSensors() {
+      const prev = sleepSummary.sensor_preview || {};
+      const msg = document.getElementById("sleep-sensor-msg");
+      if (prev.fell_asleep_time) document.getElementById("sl-fell-asleep").value = prev.fell_asleep_time;
+      if (prev.wake_up_time) document.getElementById("sl-wake-up").value = prev.wake_up_time;
+      if (prev.time_to_fall_asleep_min) document.getElementById("sl-latency").value = prev.time_to_fall_asleep_min;
+      if (prev.time_awake_min) document.getElementById("sl-awake").value = prev.time_awake_min;
+      if (prev.time_to_get_out_of_bed_min) document.getElementById("sl-out-of-bed").value = prev.time_to_get_out_of_bed_min;
+      if (prev.duration_hours > 0) document.getElementById("sl-duration").value = prev.duration_hours;
+      recalcSleepFormPreview();
+      msg.textContent = "Populated form from current sleep sensors.";
+    }
+
+    async function logSleepFromSensors() {
+      const msg = document.getElementById("sleep-sensor-msg");
+      const sleepDate = document.getElementById("sl-date").value || new Date().toISOString().slice(0, 10);
+      const res = await fetch(`./api/sleep/sync-sensors?sleep_date=${encodeURIComponent(sleepDate)}`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.textContent = `Logged ${data.duration_hours}h sleep (Score ${data.sleep_score}) from sensors!`;
+        await loadSleep();
+      } else {
+        msg.textContent = data.detail || "Could not log from sensors.";
+      }
     }
 
     async function loadSleep() {
@@ -4664,9 +5241,15 @@ def ui() -> HTMLResponse:
     document.getElementById("sleep-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const scoreRaw = document.getElementById("sl-score").value;
+      const durRaw = document.getElementById("sl-duration").value;
       const body = {
         sleep_date: document.getElementById("sl-date").value,
-        duration_hours: Number(document.getElementById("sl-duration").value),
+        fell_asleep_time: document.getElementById("sl-fell-asleep").value,
+        wake_up_time: document.getElementById("sl-wake-up").value,
+        time_to_fall_asleep_min: Number(document.getElementById("sl-latency").value || 0),
+        time_awake_min: Number(document.getElementById("sl-awake").value || 0),
+        time_to_get_out_of_bed_min: Number(document.getElementById("sl-out-of-bed").value || 0),
+        duration_hours: durRaw !== "" ? Number(durRaw) : null,
         sleep_score: scoreRaw !== "" ? Number(scoreRaw) : null,
         deep_hours: Number(document.getElementById("sl-deep").value || 0),
         rem_hours: Number(document.getElementById("sl-rem").value || 0),
@@ -4678,6 +5261,8 @@ def ui() -> HTMLResponse:
         body: JSON.stringify(body),
       });
       if (res.ok) {
+        document.getElementById("sl-fell-asleep").value = "";
+        document.getElementById("sl-wake-up").value = "";
         document.getElementById("sl-duration").value = "";
         document.getElementById("sl-score").value = "";
         document.getElementById("sl-deep").value = "0";
