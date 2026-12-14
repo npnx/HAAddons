@@ -4456,7 +4456,7 @@ def ui() -> str:
       if (!m) return "";
       const num = (m.numeric !== null && m.numeric !== undefined && !Number.isNaN(Number(m.numeric)))
         ? Number(m.numeric)
-        : (typeof m.state === "string" && /^-?\d+(\.\d+)?$/.test(m.state.trim()) ? parseFloat(m.state.trim()) : null);
+        : (typeof m.state === "string" && /^-?\\d+(\\.\\d+)?$/.test(m.state.trim()) ? parseFloat(m.state.trim()) : null);
 
       if (key === "resting_hr" && num !== null) {
         if (num <= 65) return "traffic-green";
@@ -4516,7 +4516,7 @@ def ui() -> str:
       if (m.numeric !== null && m.numeric !== undefined && !Number.isNaN(Number(m.numeric))) {
         const rounded = Math.round(Number(m.numeric) * 100) / 100;
         displayVal = `${rounded}${m.unit ? " " + m.unit : ""}`;
-      } else if (typeof displayVal === "string" && /^-?\d+\.\d+$/.test(displayVal.trim())) {
+      } else if (typeof displayVal === "string" && /^-?\\d+\\.\\d+$/.test(displayVal.trim())) {
         const rounded = Math.round(parseFloat(displayVal) * 100) / 100;
         displayVal = `${rounded}${m.unit ? " " + m.unit : ""}`;
       } else if ((key === "last_brushed" || key === "last_showered") && typeof displayVal === "string" && displayVal.includes("T")) {
