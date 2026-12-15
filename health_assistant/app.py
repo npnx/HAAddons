@@ -36,6 +36,7 @@ DEFAULT_ENTITIES: dict[str, str] = {
     "sleep_awake_min": "",
     "sleep_out_of_bed_min": "",
     "steps": "",
+    "hydration_ml": "",
     "oralb_state": "",
     "oralb_time": "",
     "oralb_sector": "",
@@ -341,6 +342,7 @@ def init_db() -> None:
                 vitamin_c_mg REAL DEFAULT 0,
                 vitamin_d_mcg REAL DEFAULT 0,
                 iron_mg REAL DEFAULT 0,
+                water_ml REAL DEFAULT 0,
                 notes TEXT DEFAULT '',
                 logged_at TEXT NOT NULL
             )
@@ -350,6 +352,7 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_food_logs_user_time ON food_logs (ha_user_id, logged_at)"
         )
+        ensure_column(conn, "food_logs", "water_ml", "REAL DEFAULT 0")
 
         conn.execute(
             """
@@ -364,9 +367,28 @@ def init_db() -> None:
                 potassium_mg REAL NOT NULL DEFAULT 3500,
                 iron_mg REAL NOT NULL DEFAULT 18,
                 vitamin_c_mg REAL NOT NULL DEFAULT 90,
-                vitamin_d_mcg REAL NOT NULL DEFAULT 20
+                vitamin_d_mcg REAL NOT NULL DEFAULT 20,
+                water_goal_ml REAL NOT NULL DEFAULT 2500
             )
             """
+        )
+        ensure_column(conn, "nutrition_goals", "water_goal_ml", "REAL NOT NULL DEFAULT 2500")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fasting_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ha_user_id TEXT NOT NULL DEFAULT 'default',
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                target_hours REAL NOT NULL DEFAULT 16.0,
+                notes TEXT DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_fasting_user_time "
+            "ON fasting_sessions (ha_user_id, started_at)"
         )
 
         conn.execute(
@@ -534,6 +556,7 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
         (ha_user_id, "sleep_awake_min", "Time Awake in Night", "", "min", 0),
         (ha_user_id, "sleep_out_of_bed_min", "Time to Get Out of Bed", "", "min", 0),
         (ha_user_id, "steps", "Daily Steps", "", "steps", 0),
+        (ha_user_id, "hydration_ml", "Hydration Sensor", "", "ml", 0),
         (ha_user_id, "oralb_state", "Toothbrush Status", "", "", 0),
         (ha_user_id, "oralb_time", "Toothbrush Time", "", "s", 0),
         (ha_user_id, "oralb_sector", "Toothbrush Sector", "", "", 0),
@@ -570,9 +593,9 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
         """
         INSERT OR IGNORE INTO nutrition_goals (
             ha_user_id, calories_kcal, protein_g, carbs_g, fat_g, fiber_g,
-            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg
+            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg, water_goal_ml
         )
-        VALUES (?, ?, ?, 260, 75, 32, 2300, 3500, 18, 90, 20)
+        VALUES (?, ?, ?, 260, 75, 32, 2300, 3500, 18, 90, 20, 2500)
         """,
         (ha_user_id, cal_def, pro_def),
     )
@@ -1088,6 +1111,17 @@ class WorkoutCreate(BaseModel):
     sets: list[WorkoutSetItem] = Field(default_factory=list)
 
 
+class FastingStartRequest(BaseModel):
+    started_at: str | None = None
+    target_hours: float = Field(default=16.0, ge=1, le=120)
+    notes: str = Field(default="", max_length=400)
+
+
+class FastingEndRequest(BaseModel):
+    ended_at: str | None = None
+    notes: str | None = Field(default=None, max_length=400)
+
+
 class NutritionGoalsUpdate(BaseModel):
     calories_kcal: float = Field(default=2400.0, ge=0, le=25000)
     protein_g: float = Field(default=160.0, ge=0, le=2000)
@@ -1099,6 +1133,7 @@ class NutritionGoalsUpdate(BaseModel):
     iron_mg: float = Field(default=18.0, ge=0, le=1000)
     vitamin_c_mg: float = Field(default=90.0, ge=0, le=10000)
     vitamin_d_mcg: float = Field(default=20.0, ge=0, le=5000)
+    water_goal_ml: float = Field(default=2500.0, ge=0, le=20000)
 
 
 class FoodLogCreate(BaseModel):
@@ -1114,6 +1149,7 @@ class FoodLogCreate(BaseModel):
     vitamin_c_mg: float = Field(default=0.0, ge=0)
     vitamin_d_mcg: float = Field(default=0.0, ge=0)
     iron_mg: float = Field(default=0.0, ge=0)
+    water_ml: float = Field(default=0.0, ge=0, le=15000)
     notes: str = Field(default="", max_length=1000)
 
 
@@ -2649,6 +2685,7 @@ def _get_nutrition_goals(conn: sqlite3.Connection, uid: str, user: dict[str, Any
             "iron_mg": float(row["iron_mg"]),
             "vitamin_c_mg": float(row["vitamin_c_mg"]),
             "vitamin_d_mcg": float(row["vitamin_d_mcg"]),
+            "water_goal_ml": float(row["water_goal_ml"] if "water_goal_ml" in row.keys() and row["water_goal_ml"] is not None else 2500.0),
         }
     return {
         "calories_kcal": float(user.get("calorie_target") or 2400),
@@ -2661,6 +2698,7 @@ def _get_nutrition_goals(conn: sqlite3.Connection, uid: str, user: dict[str, Any
         "iron_mg": 18.0,
         "vitamin_c_mg": 90.0,
         "vitamin_d_mcg": 20.0,
+        "water_goal_ml": 2500.0,
     }
 
 
@@ -2670,9 +2708,9 @@ def _save_nutrition_goals(conn: sqlite3.Connection, uid: str, goals: NutritionGo
         """
         INSERT INTO nutrition_goals (
             ha_user_id, calories_kcal, protein_g, carbs_g, fat_g, fiber_g,
-            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg
+            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg, water_goal_ml
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(ha_user_id) DO UPDATE SET
             calories_kcal = excluded.calories_kcal,
             protein_g = excluded.protein_g,
@@ -2683,7 +2721,8 @@ def _save_nutrition_goals(conn: sqlite3.Connection, uid: str, goals: NutritionGo
             potassium_mg = excluded.potassium_mg,
             iron_mg = excluded.iron_mg,
             vitamin_c_mg = excluded.vitamin_c_mg,
-            vitamin_d_mcg = excluded.vitamin_d_mcg
+            vitamin_d_mcg = excluded.vitamin_d_mcg,
+            water_goal_ml = excluded.water_goal_ml
         """,
         (
             uid,
@@ -2697,6 +2736,7 @@ def _save_nutrition_goals(conn: sqlite3.Connection, uid: str, goals: NutritionGo
             float(goals.iron_mg),
             float(goals.vitamin_c_mg),
             float(goals.vitamin_d_mcg),
+            float(goals.water_goal_ml),
         ),
     )
     conn.execute(
@@ -2764,7 +2804,8 @@ def list_food(
                 COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
                 COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
                 COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
-                COALESCE(SUM(iron_mg), 0) AS iron_mg
+                COALESCE(SUM(iron_mg), 0) AS iron_mg,
+                COALESCE(SUM(water_ml), 0) AS water_ml
             FROM food_logs
             WHERE ha_user_id = ? AND logged_at LIKE ?
             """,
@@ -2782,7 +2823,8 @@ def list_food(
                 COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
                 COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
                 COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
-                COALESCE(SUM(iron_mg), 0) AS iron_mg
+                COALESCE(SUM(iron_mg), 0) AS iron_mg,
+                COALESCE(SUM(water_ml), 0) AS water_ml
             FROM food_logs
             WHERE ha_user_id = ? AND logged_at LIKE ?
             """,
@@ -2822,9 +2864,9 @@ def create_food(
             INSERT INTO food_logs (
                 ha_user_id, food_name, meal_type, calories, protein_g, carbs_g, fat_g,
                 fiber_g, sodium_mg, potassium_mg, vitamin_c_mg, vitamin_d_mcg, iron_mg,
-                notes, logged_at
+                water_ml, notes, logged_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 uid,
@@ -2840,6 +2882,7 @@ def create_food(
                 float(payload.vitamin_c_mg),
                 float(payload.vitamin_d_mcg),
                 float(payload.iron_mg),
+                float(payload.water_ml),
                 payload.notes.strip(),
                 now_iso,
             ),
@@ -2857,6 +2900,7 @@ def create_food(
             "meal_type": payload.meal_type.strip() or "Meal",
             "calories": payload.calories,
             "protein_g": payload.protein_g,
+            "water_ml": payload.water_ml,
         },
     )
     return {"id": entry_id, "food_name": payload.food_name.strip(), "logged_at": now_iso}
@@ -3244,6 +3288,7 @@ def ask_coach(
                 "protein_g": 45,
                 "carbs_g": 60,
                 "fat_g": 12,
+                "water_ml": 250,
             },
             "nutrition_goals": {
                 "calories_kcal": 2500,
@@ -3256,6 +3301,7 @@ def ask_coach(
                 "iron_mg": 18,
                 "vitamin_c_mg": 100,
                 "vitamin_d_mcg": 25,
+                "water_goal_ml": 2500,
             },
         },
     }
@@ -3392,6 +3438,7 @@ def ask_coach(
                         protein_g=float(fd.get("protein_g") or 0),
                         carbs_g=float(fd.get("carbs_g") or 0),
                         fat_g=float(fd.get("fat_g") or 0),
+                        water_ml=float(fd.get("water_ml") or 0),
                     )
                     create_food(food_payload, x_remote_user_id=x_remote_user_id, x_remote_user_name=x_remote_user_name, x_remote_user_display_name=x_remote_user_display_name)
                     executed_actions.append({"type": "food_logged", "food_name": fname})
@@ -3411,6 +3458,7 @@ def ask_coach(
                         iron_mg=float(ng.get("iron_mg") if ng.get("iron_mg") is not None else cur_g["iron_mg"]),
                         vitamin_c_mg=float(ng.get("vitamin_c_mg") if ng.get("vitamin_c_mg") is not None else cur_g["vitamin_c_mg"]),
                         vitamin_d_mcg=float(ng.get("vitamin_d_mcg") if ng.get("vitamin_d_mcg") is not None else cur_g["vitamin_d_mcg"]),
+                        water_goal_ml=float(ng.get("water_goal_ml") if ng.get("water_goal_ml") is not None else cur_g["water_goal_ml"]),
                     )
                     _save_nutrition_goals(conn, uid, goals_payload)
                 executed_actions.append({"type": "nutrition_goals_updated"})
@@ -3508,6 +3556,301 @@ def coach_generate_plan(
         return {"saved": True, "template": saved}
 
     return {"saved": False, "draft": tpl_payload.model_dump()}
+
+
+# ---------------- Fasting, Timing & Food-Sleep Correlation ----------------
+
+def _parse_iso_dt(val: str | None) -> datetime | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _sleep_start_dt_for_log(log_row: dict[str, Any]) -> datetime | None:
+    s_date = (log_row.get("sleep_date") or "")[:10]
+    fa_str = (log_row.get("fell_asleep_time") or "").strip()
+    if s_date and fa_str:
+        m = re.search(r"(\d{1,2}):(\d{2})", fa_str)
+        if m:
+            hh, mm = int(m.group(1)), int(m.group(2))
+            try:
+                base_d = date.fromisoformat(s_date)
+                # If fell asleep is in evening (>= 18:00), sleep onset is typically previous evening before wake date
+                if hh >= 18:
+                    base_d = base_d - timedelta(days=1)
+                return datetime(base_d.year, base_d.month, base_d.day, hh, mm, tzinfo=timezone.utc)
+            except ValueError:
+                pass
+    return _parse_iso_dt(log_row.get("logged_at"))
+
+
+@app.get("/api/fasting")
+def get_fasting_and_timing(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_dt = datetime.now(timezone.utc)
+
+    with get_conn() as conn:
+        active_row = conn.execute(
+            "SELECT * FROM fasting_sessions WHERE ha_user_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        history_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM fasting_sessions WHERE ha_user_id = ? ORDER BY id DESC LIMIT 30",
+                (uid,),
+            ).fetchall()
+        ]
+        recent_foods = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, food_name, meal_type, calories, protein_g, carbs_g, fat_g, water_ml, logged_at "
+                "FROM food_logs WHERE ha_user_id = ? ORDER BY logged_at DESC, id DESC LIMIT 200",
+                (uid,),
+            ).fetchall()
+        ]
+        recent_sleeps = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, sleep_date, fell_asleep_time, wake_up_time, duration_hours, sleep_score, efficiency_pct, logged_at "
+                "FROM sleep_logs WHERE ha_user_id = ? ORDER BY sleep_date DESC, id DESC LIMIT 30",
+                (uid,),
+            ).fetchall()
+        ]
+
+    active_fast = None
+    if active_row:
+        ad = dict(active_row)
+        sdt = _parse_iso_dt(ad.get("started_at"))
+        elapsed_h = round(max(0.0, (now_dt - sdt).total_seconds() / 3600.0), 2) if sdt else 0.0
+        target_h = float(ad.get("target_hours") or 16.0)
+        active_fast = {
+            **ad,
+            "elapsed_hours": elapsed_h,
+            "remaining_hours": round(max(0.0, target_h - elapsed_h), 2),
+            "progress_pct": min(100, int(round((elapsed_h / max(0.1, target_h)) * 100))),
+        }
+
+    # Compute last meal / fluid timing
+    last_food_dt = None
+    last_fluid_dt = None
+    for f in recent_foods:
+        fdt = _parse_iso_dt(f.get("logged_at"))
+        if not fdt:
+            continue
+        if last_food_dt is None and (float(f.get("calories") or 0) > 0 or float(f.get("protein_g") or 0) > 0 or float(f.get("carbs_g") or 0) > 0 or float(f.get("fat_g") or 0) > 0):
+            last_food_dt = fdt
+        if last_fluid_dt is None and float(f.get("water_ml") or 0) > 0:
+            last_fluid_dt = fdt
+
+    hours_since_last_food = round(max(0.0, (now_dt - last_food_dt).total_seconds() / 3600.0), 2) if last_food_dt else None
+    hours_since_last_fluid = round(max(0.0, (now_dt - last_fluid_dt).total_seconds() / 3600.0), 2) if last_fluid_dt else None
+
+    # Enrich completed fasts
+    completed_fasts = []
+    for h in history_rows:
+        item = dict(h)
+        sdt = _parse_iso_dt(item.get("started_at"))
+        edt = _parse_iso_dt(item.get("ended_at")) or now_dt
+        if sdt:
+            item["duration_hours"] = round(max(0.0, (edt - sdt).total_seconds() / 3600.0), 2)
+        else:
+            item["duration_hours"] = 0.0
+        completed_fasts.append(item)
+
+    # Correlate last food/fluid before sleep with sleep duration & sleep score
+    correlations: list[dict[str, Any]] = []
+    food_points = []
+    for f in recent_foods:
+        fdt = _parse_iso_dt(f.get("logged_at"))
+        if fdt:
+            food_points.append((fdt, f))
+
+    for sl in recent_sleeps:
+        sleep_start = _sleep_start_dt_for_log(sl)
+        if not sleep_start:
+            continue
+        prior_meals = [
+            (fdt, f) for (fdt, f) in food_points
+            if timedelta(seconds=0) <= (sleep_start - fdt) <= timedelta(hours=12)
+        ]
+        if not prior_meals:
+            continue
+        prior_meals.sort(key=lambda x: x[0], reverse=True)
+        last_m_dt, last_m = prior_meals[0]
+        gap_hrs = round((sleep_start - last_m_dt).total_seconds() / 3600.0, 2)
+        late_cals = round(sum(float(x[1].get("calories") or 0) for x in prior_meals if (sleep_start - x[0]) <= timedelta(hours=3)), 1)
+        late_fluid = round(sum(float(x[1].get("water_ml") or 0) for x in prior_meals if (sleep_start - x[0]) <= timedelta(hours=2)), 0)
+        correlations.append({
+            "sleep_date": sl.get("sleep_date"),
+            "hours_food_before_sleep": gap_hrs,
+            "last_meal_name": last_m.get("food_name") or "Meal",
+            "calories_within_3h_of_sleep": late_cals,
+            "fluid_ml_within_2h_of_sleep": late_fluid,
+            "sleep_duration_hours": float(sl.get("duration_hours") or 0),
+            "sleep_score": sl.get("sleep_score"),
+            "efficiency_pct": sl.get("efficiency_pct"),
+        })
+
+    # Summary stats across correlated nights
+    avg_gap_all = round(sum(c["hours_food_before_sleep"] for c in correlations) / len(correlations), 2) if correlations else None
+    early_stop = [c for c in correlations if c["hours_food_before_sleep"] >= 3.0]
+    late_stop = [c for c in correlations if c["hours_food_before_sleep"] < 3.0]
+
+    def _avg_metric(rows_list: list[dict[str, Any]], key: str) -> float | None:
+        vals = [float(r[key]) for r in rows_list if r.get(key) is not None and float(r.get(key) or 0) > 0]
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    summary_notes: list[str] = []
+    if correlations:
+        summary_notes.append(f"Analyzed {len(correlations)} night(s) matching meal timing with sleep logs (avg {avg_gap_all}h from last food to sleep).")
+        e_score = _avg_metric(early_stop, "sleep_score")
+        l_score = _avg_metric(late_stop, "sleep_score")
+        if e_score is not None and l_score is not None:
+            summary_notes.append(f"Average Sleep Score: {e_score} when finishing food >=3h before sleep vs {l_score} when <3h.")
+        high_late_fluid = [c for c in correlations if float(c.get("fluid_ml_within_2h_of_sleep") or 0) >= 400]
+        if high_late_fluid:
+            summary_notes.append(f"On {len(high_late_fluid)} night(s) with >=400ml fluid within 2h of sleep, monitor whether late fluids interrupt sleep continuity.")
+    else:
+        summary_notes.append("Log meals with timestamps and sleep sessions to build food-timing vs. sleep correlations.")
+
+    return {
+        "active_fast": active_fast,
+        "history": completed_fasts,
+        "hours_since_last_food": hours_since_last_food,
+        "hours_since_last_fluid": hours_since_last_fluid,
+        "last_food_at": last_food_dt.isoformat() if last_food_dt else None,
+        "last_fluid_at": last_fluid_dt.isoformat() if last_fluid_dt else None,
+        "correlation_summary": {
+            "count": len(correlations),
+            "avg_hours_before_sleep": avg_gap_all,
+            "early_avg_score": _avg_metric(early_stop, "sleep_score"),
+            "late_avg_score": _avg_metric(late_stop, "sleep_score"),
+            "early_avg_hours": _avg_metric(early_stop, "sleep_duration_hours"),
+            "late_avg_hours": _avg_metric(late_stop, "sleep_duration_hours"),
+            "notes": summary_notes,
+        },
+        "correlations": correlations[:14],
+    }
+
+
+@app.post("/api/fasting/start")
+def start_fasting_session(
+    payload: FastingStartRequest,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    start_iso = (payload.started_at or now_iso).strip()
+
+    with get_conn() as conn:
+        # Close any prior open fast cleanly if starting a new one
+        conn.execute(
+            "UPDATE fasting_sessions SET ended_at = ? WHERE ha_user_id = ? AND ended_at IS NULL",
+            (now_iso, uid),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO fasting_sessions (ha_user_id, started_at, ended_at, target_hours, notes)
+            VALUES (?, ?, NULL, ?, ?)
+            """,
+            (uid, start_iso, float(payload.target_hours), payload.notes.strip()),
+        )
+        conn.commit()
+        fid = cur.lastrowid
+
+    fire_ha_event(
+        "health_assistant_fast_started",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "fast_id": fid,
+            "started_at": start_iso,
+            "target_hours": payload.target_hours,
+        },
+    )
+    return {"id": fid, "started_at": start_iso, "target_hours": payload.target_hours}
+
+
+@app.post("/api/fasting/end")
+def end_fasting_session(
+    payload: FastingEndRequest,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    end_iso = (payload.ended_at or now_iso).strip()
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM fasting_sessions WHERE ha_user_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="No active fast to end.")
+        fid = row["id"]
+        sdt = _parse_iso_dt(row["started_at"])
+        edt = _parse_iso_dt(end_iso) or now_dt
+        dur_h = round(max(0.0, (edt - sdt).total_seconds() / 3600.0), 2) if sdt else 0.0
+        new_notes = payload.notes.strip() if payload.notes is not None else (row["notes"] or "")
+        conn.execute(
+            "UPDATE fasting_sessions SET ended_at = ?, notes = ? WHERE id = ? AND ha_user_id = ?",
+            (end_iso, new_notes, fid, uid),
+        )
+        conn.commit()
+
+    fire_ha_event(
+        "health_assistant_fast_ended",
+        {
+            "user_id": uid,
+            "user_name": user["display_name"],
+            "fast_id": fid,
+            "ended_at": end_iso,
+            "duration_hours": dur_h,
+        },
+    )
+    return {"id": fid, "ended_at": end_iso, "duration_hours": dur_h}
+
+
+@app.delete("/api/fasting/{fast_id}")
+def delete_fasting_session(
+    fast_id: int,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    uid = user["ha_user_id"]
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM fasting_sessions WHERE id = ? AND ha_user_id = ?",
+            (fast_id, uid),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Fasting session not found.")
+    return {"deleted": fast_id}
 
 
 # ---------------- Web UI ----------------
@@ -4794,7 +5137,7 @@ def ui() -> HTMLResponse:
                 <input id="f-iron" type="number" step="0.1" value="0" />
               </div>
             </div>
-            <div class="row-2">
+            <div class="row-3">
               <div>
                 <label>Vitamin C (mg)</label>
                 <input id="f-vitc" type="number" step="0.1" value="0" />
@@ -4802,6 +5145,10 @@ def ui() -> HTMLResponse:
               <div>
                 <label>Vitamin D (mcg)</label>
                 <input id="f-vitd" type="number" step="0.1" value="0" />
+              </div>
+              <div>
+                <label>Hydration (ml)</label>
+                <input id="f-water" type="number" step="10" value="0" placeholder="e.g. 250 or fruit/soup water" />
               </div>
             </div>
             <label>Notes (optional)</label>
@@ -4867,7 +5214,7 @@ def ui() -> HTMLResponse:
               <input id="g-iron" type="number" step="0.5" value="18" />
             </div>
           </div>
-          <div class="row-2">
+          <div class="row-3">
             <div>
               <label>Vitamin C (mg)</label>
               <input id="g-vitc" type="number" step="1" value="90" />
@@ -4876,10 +5223,46 @@ def ui() -> HTMLResponse:
               <label>Vitamin D (mcg)</label>
               <input id="g-vitd" type="number" step="1" value="20" />
             </div>
+            <div>
+              <label>Hydration Goal (ml)</label>
+              <input id="g-water" type="number" step="50" value="2500" />
+            </div>
           </div>
           <button type="submit">Save Nutrition Goals</button>
         </form>
         <div class="muted" id="food-goals-msg" style="margin-top: 6px;"></div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <h2 style="margin: 0;">Fasting &amp; Intake Timing</h2>
+          <span class="muted" id="fasting-timing-meta">Checking last food &amp; fluid times...</span>
+        </div>
+        <div class="stats-grid" id="fasting-kpi-strip" style="margin-top: 10px;"></div>
+
+        <div class="row-3" style="margin-top: 12px;">
+          <div>
+            <label>Target Fast (hours)</label>
+            <input id="fast-target-hours" type="number" step="0.5" value="16" min="1" max="120" />
+          </div>
+          <div>
+            <label>Fast Notes (optional)</label>
+            <input id="fast-notes" placeholder="e.g. Overnight 16:8" />
+          </div>
+          <div style="display: flex; gap: 6px; align-items: flex-end;">
+            <button type="button" style="margin-top: 4px;" id="fast-start-btn" onclick="startFast()">Start Fast</button>
+            <button type="button" class="secondary" style="margin-top: 4px;" id="fast-end-btn" onclick="endFast()">End Fast</button>
+          </div>
+        </div>
+        <div class="muted" id="fast-action-msg" style="margin-top: 6px;"></div>
+        <div id="fasting-history-list" style="margin-top: 10px;"></div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <h2>Food &amp; Fluid Timing vs. Sleep Correlation</h2>
+        <div class="muted">Compares pre-sleep meal gaps, late calories, and late fluids against sleep duration and Sleep Score.</div>
+        <div id="food-sleep-correlation-summary" style="margin-top: 10px;"></div>
+        <div id="food-sleep-correlation-list" style="margin-top: 10px;"></div>
       </div>
     </div>
 
@@ -7199,6 +7582,7 @@ def ui() -> HTMLResponse:
       document.getElementById("g-iron").value = goals.iron_mg ?? 18;
       document.getElementById("g-vitc").value = goals.vitamin_c_mg ?? 90;
       document.getElementById("g-vitd").value = goals.vitamin_d_mcg ?? 20;
+      document.getElementById("g-water").value = goals.water_goal_ml ?? 2500;
     }
 
     function renderNutrition(data) {
@@ -7211,7 +7595,7 @@ def ui() -> HTMLResponse:
       const t = data.day_totals || data.today_totals || {};
       const g = data.goals || {
         calories_kcal: 2400, protein_g: 160, carbs_g: 260, fat_g: 75, fiber_g: 32,
-        sodium_mg: 2300, potassium_mg: 3500, iron_mg: 18, vitamin_c_mg: 90, vitamin_d_mcg: 20,
+        sodium_mg: 2300, potassium_mg: 3500, iron_mg: 18, vitamin_c_mg: 90, vitamin_d_mcg: 20, water_goal_ml: 2500,
       };
       fillNutritionGoalsForm(g);
 
@@ -7226,6 +7610,7 @@ def ui() -> HTMLResponse:
         { label: "Iron", cur: t.iron_mg ?? 0, goal: g.iron_mg, unit: "mg" },
         { label: "Vit C", cur: t.vitamin_c_mg ?? 0, goal: g.vitamin_c_mg, unit: "mg" },
         { label: "Vit D", cur: t.vitamin_d_mcg ?? 0, goal: g.vitamin_d_mcg, unit: "mcg" },
+        { label: "Hydration", cur: t.water_ml ?? 0, goal: g.water_goal_ml ?? 2500, unit: "ml" },
       ];
       document.getElementById("nutrition-totals").innerHTML = items.map(b => {
         const goalNum = Math.max(1, Number(b.goal || 1));
@@ -7280,7 +7665,7 @@ def ui() -> HTMLResponse:
                 F: ${f.fat_g}g (${pctOf(f.fat_g, dayFat)}) •
                 Fib: ${f.fiber_g}g (${pctOf(f.fiber_g, dayFib)})
               </span><br/>
-              <span class="muted">Micros: Na ${f.sodium_mg}mg | K ${f.potassium_mg}mg | Fe ${f.iron_mg}mg | VitC ${f.vitamin_c_mg}mg | VitD ${f.vitamin_d_mcg}mcg</span>
+              <span class="muted">Hydration: ${f.water_ml || 0}ml • Micros: Na ${f.sodium_mg}mg | K ${f.potassium_mg}mg | Fe ${f.iron_mg}mg | VitC ${f.vitamin_c_mg}mg | VitD ${f.vitamin_d_mcg}mcg</span>
               ${f.notes ? `<div>${f.notes}</div>` : ""}
             </div>
             <button type="button" class="danger" onclick="deleteFood(${f.id})">Delete</button>
@@ -7301,6 +7686,7 @@ def ui() -> HTMLResponse:
       const res = await fetch(`./api/food?day=${encodeURIComponent(target)}`);
       const data = await res.json();
       renderNutrition(data);
+      await loadFasting();
     }
 
     document.getElementById("nutrition-goals-form").addEventListener("submit", async (ev) => {
@@ -7317,6 +7703,7 @@ def ui() -> HTMLResponse:
         iron_mg: Number(document.getElementById("g-iron").value || 18),
         vitamin_c_mg: Number(document.getElementById("g-vitc").value || 90),
         vitamin_d_mcg: Number(document.getElementById("g-vitd").value || 20),
+        water_goal_ml: Number(document.getElementById("g-water").value || 2500),
       };
       const res = await fetch("./api/nutrition/goals", {
         method: "PUT",
@@ -7346,6 +7733,7 @@ def ui() -> HTMLResponse:
         iron_mg: Number(document.getElementById("f-iron").value || 0),
         vitamin_c_mg: Number(document.getElementById("f-vitc").value || 0),
         vitamin_d_mcg: Number(document.getElementById("f-vitd").value || 0),
+        water_ml: Number(document.getElementById("f-water").value || 0),
         notes: document.getElementById("f-notes").value.trim(),
       };
       const res = await fetch("./api/food", {
@@ -7356,7 +7744,7 @@ def ui() -> HTMLResponse:
       if (res.ok) {
         document.getElementById("f-name").value = "";
         document.getElementById("f-notes").value = "";
-        ["f-cal","f-pro","f-carb","f-fat","f-fib","f-sod","f-pot","f-iron","f-vitc","f-vitd"].forEach(id => {
+        ["f-cal","f-pro","f-carb","f-fat","f-fib","f-sod","f-pot","f-iron","f-vitc","f-vitd","f-water"].forEach(id => {
           document.getElementById(id).value = "0";
         });
         await loadFood();
@@ -7480,6 +7868,140 @@ def ui() -> HTMLResponse:
       }
     }
 
+    // ---------- Fasting & Food-Sleep Correlation ----------
+    let fastingSummary = { active_fast: null, history: [], correlation_summary: { notes: [] }, correlations: [] };
+
+    function renderFastingAndCorrelations() {
+      const active = fastingSummary.active_fast;
+      const sinceFood = fastingSummary.hours_since_last_food;
+      const sinceFluid = fastingSummary.hours_since_last_fluid;
+
+      document.getElementById("fasting-timing-meta").textContent =
+        `Since last food: ${sinceFood !== null && sinceFood !== undefined ? sinceFood + "h" : "--"} • Since last fluid: ${sinceFluid !== null && sinceFluid !== undefined ? sinceFluid + "h" : "--"}`;
+
+      const fastVal = active ? `${active.elapsed_hours}h` : (sinceFood !== null && sinceFood !== undefined ? `${sinceFood}h` : "--");
+      const fastSub = active
+        ? `Target ${active.target_hours}h (${active.progress_pct}%)`
+        : "No active fast timer";
+      const foodSub = fastingSummary.last_food_at
+        ? `Last: ${String(fastingSummary.last_food_at).slice(11, 16)}`
+        : "No food logged";
+      const fluidSub = fastingSummary.last_fluid_at
+        ? `Last: ${String(fastingSummary.last_fluid_at).slice(11, 16)}`
+        : "No fluid logged";
+
+      document.getElementById("fasting-kpi-strip").innerHTML = `
+        <div class="stat-box">
+          <div class="stat-label">Current Fast / Gap</div>
+          <div class="stat-val" style="font-size: 1.08rem;">${fastVal}</div>
+          <div class="stat-sub">${fastSub}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Hours Since Food</div>
+          <div class="stat-val" style="font-size: 1.08rem;">${sinceFood !== null && sinceFood !== undefined ? sinceFood + " h" : "--"}</div>
+          <div class="stat-sub">${foodSub}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Hours Since Fluid</div>
+          <div class="stat-val" style="font-size: 1.08rem;">${sinceFluid !== null && sinceFluid !== undefined ? sinceFluid + " h" : "--"}</div>
+          <div class="stat-sub">${fluidSub}</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Avg Pre-Sleep Gap</div>
+          <div class="stat-val" style="font-size: 1.08rem;">${fastingSummary.correlation_summary?.avg_hours_before_sleep !== null && fastingSummary.correlation_summary?.avg_hours_before_sleep !== undefined ? fastingSummary.correlation_summary.avg_hours_before_sleep + " h" : "--"}</div>
+          <div class="stat-sub">${fastingSummary.correlation_summary?.count || 0} correlated night(s)</div>
+        </div>
+      `;
+
+      const hist = fastingSummary.history || [];
+      const hEl = document.getElementById("fasting-history-list");
+      if (!hist.length) {
+        hEl.innerHTML = `<div class="muted">No fasting sessions recorded yet.</div>`;
+      } else {
+        hEl.innerHTML = hist.slice(0, 8).map(h => {
+          const stBadge = h.ended_at
+            ? `<span class="badge ok">${h.duration_hours}h completed</span>`
+            : `<span class="badge">Active (${h.elapsed_hours ?? h.duration_hours}h)</span>`;
+          return `
+            <div class="list-row">
+              <div>
+                <strong>${String(h.started_at || "").slice(0, 16).replace("T", " ")}</strong> ${stBadge}
+                <span class="muted">• Target: ${h.target_hours}h</span>
+                ${h.notes ? `<div class="muted">${h.notes}</div>` : ""}
+              </div>
+              <button type="button" class="danger" onclick="deleteFast(${h.id})">Delete</button>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const cs = fastingSummary.correlation_summary || {};
+      const cNotes = cs.notes || [];
+      document.getElementById("food-sleep-correlation-summary").innerHTML = cNotes.map(n =>
+        `<div class="muted" style="margin-bottom: 4px;">• ${n}</div>`
+      ).join("");
+
+      const corrs = fastingSummary.correlations || [];
+      const cListEl = document.getElementById("food-sleep-correlation-list");
+      if (!corrs.length) {
+        cListEl.innerHTML = `<div class="muted">No overlapping meal and sleep entries found yet.</div>`;
+      } else {
+        cListEl.innerHTML = corrs.map(c => `
+          <div class="list-row">
+            <div>
+              <strong>${c.sleep_date}</strong> • <span class="badge">Last food ${c.hours_food_before_sleep}h before sleep</span>
+              ${c.sleep_score !== null && c.sleep_score !== undefined ? `<span class="badge ok">Sleep Score ${c.sleep_score}</span>` : ""}
+              <span class="muted">(${c.sleep_duration_hours}h sleep)</span><br/>
+              <span class="muted">Last meal: ${c.last_meal_name} • Within 3h of sleep: ${c.calories_within_3h_of_sleep} kcal • Fluid within 2h: ${c.fluid_ml_within_2h_of_sleep} ml</span>
+            </div>
+          </div>
+        `).join("");
+      }
+    }
+
+    async function loadFasting() {
+      const res = await fetch("./api/fasting");
+      fastingSummary = await res.json();
+      renderFastingAndCorrelations();
+    }
+
+    async function startFast() {
+      const msg = document.getElementById("fast-action-msg");
+      const targetHours = Number(document.getElementById("fast-target-hours").value || 16);
+      const notes = document.getElementById("fast-notes").value.trim();
+      const res = await fetch("./api/fasting/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_hours: targetHours, notes }),
+      });
+      if (res.ok) {
+        document.getElementById("fast-notes").value = "";
+        msg.textContent = `Started ${targetHours}h fast timer.`;
+        await loadFasting();
+      }
+    }
+
+    async function endFast() {
+      const msg = document.getElementById("fast-action-msg");
+      const res = await fetch("./api/fasting/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.textContent = `Ended fast after ${data.duration_hours}h.`;
+        await loadFasting();
+      } else {
+        msg.textContent = data.detail || "No active fast.";
+      }
+    }
+
+    async function deleteFast(id) {
+      await fetch(`./api/fasting/${id}`, { method: "DELETE" });
+      await loadFasting();
+    }
+
     (async () => {
       const savedTheme = localStorage.getItem("ha_theme") || "dark";
       applyTheme(savedTheme);
@@ -7499,6 +8021,7 @@ def ui() -> HTMLResponse:
         loadSleep(),
         loadOralb(),
         loadFood(),
+        loadFasting(),
         loadWorkouts(),
       ]);
       renderDraftExercises();
