@@ -509,7 +509,7 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
         (ha_user_id, "body_fat", "Body Fat", "", "%", 0),
         (ha_user_id, "active_calories", "Active Calories", "", "kcal", 0),
         (ha_user_id, "hrv", "HRV", "", "ms", 0),
-        (ha_user_id, "sleep_hours", "Sleep Duration", "", "h", 0),
+        (ha_user_id, "sleep_hours", "Sleep Duration", "", "min", 0),
         (ha_user_id, "sleep_fell_asleep", "Fell Asleep Time", "", "", 0),
         (ha_user_id, "sleep_woke_up", "Woke Up Time", "", "", 0),
         (ha_user_id, "sleep_latency_min", "Time to Fall Asleep", "", "min", 0),
@@ -832,18 +832,12 @@ def record_metric_point(
     with get_conn() as conn:
         if not allow_duplicate_consecutive:
             last = conn.execute(
-                "SELECT value, recorded_at FROM metric_history "
-                "WHERE ha_user_id = ? AND metric_key = ? ORDER BY id DESC LIMIT 1",
-                (ha_user_id, metric_key),
+                "SELECT value FROM metric_history "
+                "WHERE ha_user_id = ? AND metric_key = ? AND entity_id = ? ORDER BY id DESC LIMIT 1",
+                (ha_user_id, metric_key, entity_id),
             ).fetchone()
             if last is not None and float(last["value"]) == float(value):
-                try:
-                    prev_dt = datetime.fromisoformat(last["recorded_at"])
-                    now_dt = datetime.fromisoformat(now_iso)
-                    if (now_dt - prev_dt).total_seconds() < 300:
-                        return
-                except ValueError:
-                    pass
+                return
 
         conn.execute(
             """
@@ -1429,7 +1423,8 @@ def get_sleep_summary(
     # Build live sensor preview / analysis if sensors are assigned
     s_fa = _extract_hhmm_str(ha_live["sleep_fell_asleep"]["state"])
     s_wu = _extract_hhmm_str(ha_live["sleep_woke_up"]["state"])
-    s_dur = ha_live["sleep_hours"]["numeric"] or 0.0
+    raw_s_dur = ha_live["sleep_hours"]["numeric"]
+    s_dur = round(float(raw_s_dur) / 60.0, 2) if raw_s_dur is not None else 0.0
     s_lat = ha_live["sleep_latency_min"]["numeric"] or 0.0
     s_awk = ha_live["sleep_awake_min"]["numeric"] or 0.0
     s_oob = ha_live["sleep_out_of_bed_min"]["numeric"] or 0.0
@@ -2172,17 +2167,22 @@ def telemetry(
             raw_state = st.get("state")
             unit = st.get("attributes", {}).get("unit_of_measurement") or cfg["unit_hint"]
             raw_num = parse_float_or_none(raw_state)
-            num_val = round(raw_num, 2) if raw_num is not None else None
+            if key == "sleep_hours" and raw_num is not None:
+                num_val = round(raw_num / 60.0, 2)
+                disp_unit = "h"
+            else:
+                num_val = round(raw_num, 2) if raw_num is not None else None
+                disp_unit = unit
             metrics_out[key] = {
                 "label": cfg["label"],
                 "entity_id": ent,
                 "state": raw_state,
                 "numeric": num_val,
-                "unit": unit,
+                "unit": disp_unit,
                 "is_custom": bool(cfg["is_custom"]),
             }
             if record and num_val is not None:
-                record_metric_point(uid, key, ent, num_val, str(unit))
+                record_metric_point(uid, key, ent, num_val, str(disp_unit))
         except HTTPException as exc:
             errors.append(exc.detail)
             metrics_out[key] = {
@@ -3869,7 +3869,6 @@ def ui() -> HTMLResponse:
         <div class="tabs">
           <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
           <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Builder</button>
-          <button type="button" class="tab-btn" id="tab-live" onclick="switchTab('live')">Live Tracker</button>
           <button type="button" class="tab-btn" id="tab-sleep" onclick="switchTab('sleep')">Sleep</button>
           <button type="button" class="tab-btn" id="tab-hygiene" onclick="switchTab('hygiene')">Hygiene</button>
           <button type="button" class="tab-btn" id="tab-food" onclick="switchTab('food')">Food Log</button>
@@ -3921,7 +3920,10 @@ def ui() -> HTMLResponse:
         </div>
 
         <div class="card">
-          <h2>Workout Calendar</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px;">
+            <h2 style="margin: 0;">Workout Calendar</h2>
+            <button type="button" class="small secondary" onclick="switchTab('live')">Live Tracker ›</button>
+          </div>
           <div class="cal-header">
             <button type="button" class="small secondary" onclick="shiftCalendarMonth(-1)">‹ Prev</button>
             <strong id="cal-month-title">Month</strong>
@@ -3977,6 +3979,9 @@ def ui() -> HTMLResponse:
 
     <!-- ==================== WORKOUT BUILDER TAB ==================== -->
     <div id="view-builder" class="view">
+      <div style="display: flex; justify-content: flex-end; margin-bottom: 12px;">
+        <button type="button" class="small secondary" onclick="switchTab('live')">Open Live Tracker ›</button>
+      </div>
       <div class="builder-layout">
         <div class="card">
           <h2>Build Workout Plan</h2>
@@ -4057,28 +4062,7 @@ def ui() -> HTMLResponse:
         <div id="templates-list"></div>
       </div>
 
-      <details class="collapsible">
-        <summary>
-          <span>AI Coach Workout Plan Generator</span>
-          <span class="muted">Click to expand</span>
-        </summary>
-        <div style="margin-top: 10px;">
-          <div class="muted">Generates and saves a plan tailored to your profile, equipment, plates, and exercise library.</div>
-          <label>Workout Goal</label>
-          <textarea id="ai-plan-goal" rows="2" placeholder="e.g. 45-minute push workout using my barbell and dumbbells"></textarea>
-          <div class="row-2">
-            <div>
-              <label>Split Tag</label>
-              <input id="ai-plan-tag" value="AI Plan" />
-            </div>
-            <div>
-              <label>&nbsp;</label>
-              <button type="button" style="margin-top: 4px;" onclick="generateAiPlan()">Generate &amp; Save Plan</button>
-            </div>
-          </div>
-          <div class="muted" id="ai-plan-msg" style="margin-top: 6px;"></div>
-        </div>
-      </details>
+      
 
       <details class="collapsible">
         <summary>
@@ -4685,9 +4669,9 @@ def ui() -> HTMLResponse:
     <div id="view-settings" class="view">
       <div class="grid">
         <div class="card">
-          <h2>Health, Sleep &amp; Toothbrush Sensor Assignments</h2>
-          <div class="muted">Assign Home Assistant sensors for heart rate, blood pressure, metabolic stats, sleep, and Oral-B.</div>
-          <div id="entity-inputs"></div>
+          <h2>Grouped Sensor Assignments</h2>
+          <div class="muted">Assign Home Assistant sensors by category.</div>
+          <div id="entity-inputs" class="group-grid"></div>
           <button type="button" onclick="saveEntities()">Save Sensor Assignments</button>
           <div class="muted" id="entity-save-msg" style="margin-top: 6px;"></div>
 
@@ -5159,13 +5143,19 @@ def ui() -> HTMLResponse:
         { key: "sleep_latency_min", label: "Time to Fall Asleep", unit: "min" },
         { key: "sleep_awake_min", label: "Time Awake in Night", unit: "min" },
         { key: "sleep_out_of_bed_min", label: "Time to Get Out of Bed", unit: "min" },
-        { key: "sleep_hours", label: "Total Sleep Duration", unit: "h" },
+        { key: "sleep_hours", label: "Total Sleep Duration (sensor in min → shown in h)", unit: "min" },
       ];
       document.getElementById("sleep-live-sensors-grid").innerHTML = sensorRows.map(r => {
         const item = live[r.key] || {};
-        const valStr = item.state && item.state !== "unknown" && item.state !== "unavailable"
-          ? `${item.state}${r.unit && !String(item.state).includes(r.unit) ? " " + r.unit : ""}`
-          : (item.entity_id ? "Unavailable" : "Not mapped");
+        let valStr = item.entity_id ? "Unavailable" : "Not mapped";
+        if (item.state && item.state !== "unknown" && item.state !== "unavailable") {
+          if (r.key === "sleep_hours" && item.numeric !== null && item.numeric !== undefined) {
+            const hrs = Math.round((Number(item.numeric) / 60) * 100) / 100;
+            valStr = `${hrs} h (${item.state} min)`;
+          } else {
+            valStr = `${item.state}${r.unit && !String(item.state).includes(r.unit) ? " " + r.unit : ""}`;
+          }
+        }
         return `
           <div class="metric-row">
             <span class="metric-name">${r.label}</span>
@@ -6324,29 +6314,6 @@ def ui() -> HTMLResponse:
       }
     }
 
-    async function generateAiPlan() {
-      const goal = document.getElementById("ai-plan-goal").value.trim();
-      const splitTag = document.getElementById("ai-plan-tag").value.trim() || "AI Plan";
-      const msg = document.getElementById("ai-plan-msg");
-      if (!goal) {
-        msg.textContent = "Describe your workout goal first.";
-        return;
-      }
-      msg.textContent = "Generating and saving plan...";
-      const res = await fetch("./api/coach/generate-plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal, split_tag: splitTag, save_to_db: true }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        document.getElementById("ai-plan-goal").value = "";
-        msg.textContent = `Saved AI workout plan: "${data.template.name}"!`;
-        await loadTemplates();
-      } else {
-        msg.textContent = `Error: ${data.detail || "Could not generate plan"}`;
-      }
-    }
 
     async function loadTemplates() {
       const res = await fetch("./api/templates");
@@ -6719,10 +6686,33 @@ def ui() -> HTMLResponse:
     function renderEntityForm(entities) {
       configuredEntities = entities;
       const wrap = document.getElementById("entity-inputs");
-      wrap.innerHTML = entities.map(e => `
-        <label>${e.label} (${e.metric_key}${e.unit_hint ? ", " + e.unit_hint : ""})</label>
-        <input data-metric-key="${e.metric_key}" value="${e.entity_id || ""}" placeholder="e.g. sensor.${e.metric_key}" />
-      `).join("");
+      const byKey = Object.fromEntries(entities.map(e => [e.metric_key, e]));
+      const groups = [
+        { title: "Heart", keys: ["live_hr", "resting_hr", "bp_systolic", "bp_diastolic"] },
+        { title: "Metabolic", keys: ["weight", "body_fat", "active_calories"] },
+        { title: "Sleep", keys: ["sleep_hours", "sleep_fell_asleep", "sleep_woke_up", "sleep_latency_min", "sleep_awake_min", "sleep_out_of_bed_min"] },
+        { title: "Activity & Hygiene", keys: ["hrv", "steps", "oralb_state", "oralb_time", "oralb_sector", "oralb_mode", "last_showered"] },
+      ];
+      const used = new Set(groups.flatMap(g => g.keys));
+      const customKeys = entities.filter(e => !used.has(e.metric_key)).map(e => e.metric_key);
+      if (customKeys.length) {
+        groups.push({ title: "Custom Sensors", keys: customKeys });
+      }
+
+      const renderInp = (k) => {
+        const e = byKey[k];
+        if (!e) return "";
+        return `
+          <label>${e.label}${e.unit_hint ? " (" + e.unit_hint + ")" : ""}</label>
+          <input data-metric-key="${e.metric_key}" value="${e.entity_id || ""}" placeholder="e.g. sensor.${e.metric_key}" />
+        `;
+      };
+
+      wrap.innerHTML = groups.map(g => {
+        const fields = g.keys.map(renderInp).filter(Boolean).join("");
+        if (!fields) return "";
+        return `<div class="group-card"><div class="group-title">${g.title}</div>${fields}</div>`;
+      }).filter(Boolean).join("");
 
       const customList = document.getElementById("custom-metrics-list");
       const customs = entities.filter(e => e.is_custom);
