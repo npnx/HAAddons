@@ -2539,6 +2539,11 @@ def list_exercises(
                 item[col_name] = json.loads(item.get(col_name) or "[]")
             except json.JSONDecodeError:
                 item[col_name] = []
+        coach_id = (user.get("selected_coach") or "ryu").strip().lower()
+        auto_demo = _exercise_coach_demo_path(item.get("name") or "", coach_id)
+        item["coach_demo_url"] = auto_demo
+        if not (item.get("demo_media_url") or "").strip():
+            item["demo_media_url"] = auto_demo
         item["last_logged"] = last_sets.get(item["name"])
         out.append(item)
     return out
@@ -2723,8 +2728,32 @@ def sync_media_from_github(payload: MediaSyncRequest) -> dict[str, Any]:
 
 # ---------------- Workout Templates (Builder) ----------------
 
+def _exercise_coach_demo_path(exercise_name: str, coach_id: str) -> str:
+    clean_coach = re.sub(r"[^a-z0-9]+", "_", (coach_id or "ryu").strip().lower()).strip("_") or "ryu"
+    ex_slug = re.sub(r"[^a-z0-9]+", "_", (exercise_name or "").strip().lower()).strip("_")
+    if not ex_slug:
+        return ""
+    base_stem = f"{ex_slug}_{clean_coach}"
+    # Check local MEDIA_DIR for matching file with common extensions
+    try:
+        for ext in (".gif", ".mp4", ".webm", ".mov", ".webp", ".png", ".jpg", ".jpeg"):
+            if (MEDIA_DIR / f"{base_stem}{ext}").exists():
+                return f"./media/{base_stem}{ext}"
+        for p in MEDIA_DIR.iterdir():
+            if p.is_file() and p.stem.lower() == base_stem:
+                return f"./media/{p.name}"
+    except OSError:
+        pass
+    return f"./media/{base_stem}.gif"
+
+
 def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[str, Any]:
     tpl = dict(tpl_row)
+    u_row = conn.execute(
+        "SELECT selected_coach FROM ha_users WHERE ha_user_id = ?",
+        (tpl.get("ha_user_id") or "default",),
+    ).fetchone()
+    coach_id = (u_row["selected_coach"] if u_row and u_row["selected_coach"] else "ryu").strip().lower()
     ex_rows = conn.execute(
         """
         SELECT wte.*, el.uses_plates, el.bar_weight, el.equipment_required,
@@ -2757,6 +2786,10 @@ def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[s
             )
         else:
             item["plate_loadout"] = None
+        auto_demo = _exercise_coach_demo_path(item.get("exercise_name") or "", coach_id)
+        item["coach_demo_url"] = auto_demo
+        if not (item.get("demo_media_url") or "").strip():
+            item["demo_media_url"] = auto_demo
         exercises.append(item)
     tpl["exercises"] = exercises
     return tpl
@@ -7518,7 +7551,10 @@ def ui() -> HTMLResponse:
             ${plateInfo ? `<div style="margin-top: 6px;"><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span></div>` : ""}
             ${(() => {
               const libEx = exerciseLibrary.find(e => e.name.toLowerCase() === blk.exercise_name.toLowerCase());
-              const mUrl = (blk.demo_media_url || libEx?.demo_media_url || "").trim();
+              const cSlug = (activeUser.selected_coach || "ryu").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+              const exSlug = (blk.exercise_name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+              const computedCoachUrl = exSlug ? `./media/${exSlug}_${cSlug}.gif` : "";
+              const mUrl = (libEx?.coach_demo_url || blk.demo_media_url || libEx?.demo_media_url || computedCoachUrl || "").trim();
               if (!mUrl) return "";
               const isVid = mUrl.toLowerCase().endsWith(".mp4") || mUrl.toLowerCase().endsWith(".webm") || mUrl.toLowerCase().endsWith(".mov");
               if (isVid) {
@@ -8401,6 +8437,10 @@ def ui() -> HTMLResponse:
       if (res.ok) {
         activeUser = await res.json();
         renderCoachSelectionUi();
+        await loadEquipmentAndLibrary();
+        if (liveBlocks.length) {
+          renderLiveBlocks();
+        }
       }
     }
 
