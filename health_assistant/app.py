@@ -353,6 +353,24 @@ def init_db() -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS nutrition_goals (
+                ha_user_id TEXT PRIMARY KEY,
+                calories_kcal REAL NOT NULL DEFAULT 2400,
+                protein_g REAL NOT NULL DEFAULT 160,
+                carbs_g REAL NOT NULL DEFAULT 260,
+                fat_g REAL NOT NULL DEFAULT 75,
+                fiber_g REAL NOT NULL DEFAULT 32,
+                sodium_mg REAL NOT NULL DEFAULT 2300,
+                potassium_mg REAL NOT NULL DEFAULT 3500,
+                iron_mg REAL NOT NULL DEFAULT 18,
+                vitamin_c_mg REAL NOT NULL DEFAULT 90,
+                vitamin_d_mcg REAL NOT NULL DEFAULT 20
+            )
+            """
+        )
+
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS gym_equipment (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
@@ -541,6 +559,23 @@ def seed_user_defaults(conn: sqlite3.Connection, ha_user_id: str) -> None:
             """,
             (ha_user_id, m_key, hrs),
         )
+
+    u_row = conn.execute(
+        "SELECT calorie_target, protein_target FROM ha_users WHERE ha_user_id = ?",
+        (ha_user_id,),
+    ).fetchone()
+    cal_def = float(u_row["calorie_target"] or 2400) if u_row else 2400.0
+    pro_def = float(u_row["protein_target"] or 160) if u_row else 160.0
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO nutrition_goals (
+            ha_user_id, calories_kcal, protein_g, carbs_g, fat_g, fiber_g,
+            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg
+        )
+        VALUES (?, ?, ?, 260, 75, 32, 2300, 3500, 18, 90, 20)
+        """,
+        (ha_user_id, cal_def, pro_def),
+    )
 
 
 @asynccontextmanager
@@ -1051,6 +1086,19 @@ class WorkoutCreate(BaseModel):
     hr_avg: int | None = None
     extra_entities: list[str] = Field(default_factory=list)
     sets: list[WorkoutSetItem] = Field(default_factory=list)
+
+
+class NutritionGoalsUpdate(BaseModel):
+    calories_kcal: float = Field(default=2400.0, ge=0, le=25000)
+    protein_g: float = Field(default=160.0, ge=0, le=2000)
+    carbs_g: float = Field(default=260.0, ge=0, le=3000)
+    fat_g: float = Field(default=75.0, ge=0, le=1000)
+    fiber_g: float = Field(default=32.0, ge=0, le=500)
+    sodium_mg: float = Field(default=2300.0, ge=0, le=50000)
+    potassium_mg: float = Field(default=3500.0, ge=0, le=50000)
+    iron_mg: float = Field(default=18.0, ge=0, le=1000)
+    vitamin_c_mg: float = Field(default=90.0, ge=0, le=10000)
+    vitamin_d_mcg: float = Field(default=20.0, ge=0, le=5000)
 
 
 class FoodLogCreate(BaseModel):
@@ -2582,23 +2630,129 @@ def delete_template(
     return {"deleted": tpl_id}
 
 
-# ---------------- Food Log ----------------
+# ---------------- Food Log & Macro/Micro Goals ----------------
+
+def _get_nutrition_goals(conn: sqlite3.Connection, uid: str, user: dict[str, Any]) -> dict[str, float]:
+    seed_user_defaults(conn, uid)
+    row = conn.execute(
+        "SELECT * FROM nutrition_goals WHERE ha_user_id = ?", (uid,)
+    ).fetchone()
+    if row:
+        return {
+            "calories_kcal": float(row["calories_kcal"]),
+            "protein_g": float(row["protein_g"]),
+            "carbs_g": float(row["carbs_g"]),
+            "fat_g": float(row["fat_g"]),
+            "fiber_g": float(row["fiber_g"]),
+            "sodium_mg": float(row["sodium_mg"]),
+            "potassium_mg": float(row["potassium_mg"]),
+            "iron_mg": float(row["iron_mg"]),
+            "vitamin_c_mg": float(row["vitamin_c_mg"]),
+            "vitamin_d_mcg": float(row["vitamin_d_mcg"]),
+        }
+    return {
+        "calories_kcal": float(user.get("calorie_target") or 2400),
+        "protein_g": float(user.get("protein_target") or 160),
+        "carbs_g": 260.0,
+        "fat_g": 75.0,
+        "fiber_g": 32.0,
+        "sodium_mg": 2300.0,
+        "potassium_mg": 3500.0,
+        "iron_mg": 18.0,
+        "vitamin_c_mg": 90.0,
+        "vitamin_d_mcg": 20.0,
+    }
+
+
+def _save_nutrition_goals(conn: sqlite3.Connection, uid: str, goals: NutritionGoalsUpdate) -> dict[str, float]:
+    seed_user_defaults(conn, uid)
+    conn.execute(
+        """
+        INSERT INTO nutrition_goals (
+            ha_user_id, calories_kcal, protein_g, carbs_g, fat_g, fiber_g,
+            sodium_mg, potassium_mg, iron_mg, vitamin_c_mg, vitamin_d_mcg
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ha_user_id) DO UPDATE SET
+            calories_kcal = excluded.calories_kcal,
+            protein_g = excluded.protein_g,
+            carbs_g = excluded.carbs_g,
+            fat_g = excluded.fat_g,
+            fiber_g = excluded.fiber_g,
+            sodium_mg = excluded.sodium_mg,
+            potassium_mg = excluded.potassium_mg,
+            iron_mg = excluded.iron_mg,
+            vitamin_c_mg = excluded.vitamin_c_mg,
+            vitamin_d_mcg = excluded.vitamin_d_mcg
+        """,
+        (
+            uid,
+            float(goals.calories_kcal),
+            float(goals.protein_g),
+            float(goals.carbs_g),
+            float(goals.fat_g),
+            float(goals.fiber_g),
+            float(goals.sodium_mg),
+            float(goals.potassium_mg),
+            float(goals.iron_mg),
+            float(goals.vitamin_c_mg),
+            float(goals.vitamin_d_mcg),
+        ),
+    )
+    conn.execute(
+        "UPDATE ha_users SET calorie_target = ?, protein_target = ? WHERE ha_user_id = ?",
+        (float(goals.calories_kcal), float(goals.protein_g), uid),
+    )
+    conn.commit()
+    return _get_nutrition_goals(conn, uid, {"ha_user_id": uid})
+
+
+@app.get("/api/nutrition/goals")
+def get_nutrition_goals_endpoint(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, float]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    with get_conn() as conn:
+        return _get_nutrition_goals(conn, user["ha_user_id"], user)
+
+
+@app.put("/api/nutrition/goals")
+def update_nutrition_goals_endpoint(
+    payload: NutritionGoalsUpdate,
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, float]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    with get_conn() as conn:
+        return _save_nutrition_goals(conn, user["ha_user_id"], payload)
+
 
 @app.get("/api/food")
 def list_food(
+    day: str | None = None,
     x_remote_user_id: str | None = Header(default=None),
     x_remote_user_name: str | None = Header(default=None),
     x_remote_user_display_name: str | None = Header(default=None),
 ) -> dict[str, Any]:
     user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
     uid = user["ha_user_id"]
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    target_day = (day or today_str).strip()[:10]
+    try:
+        date.fromisoformat(target_day)
+    except ValueError:
+        target_day = today_str
+
     with get_conn() as conn:
+        goals = _get_nutrition_goals(conn, uid, user)
         rows = conn.execute(
-            "SELECT * FROM food_logs WHERE ha_user_id = ? ORDER BY id DESC LIMIT 100",
-            (uid,),
+            "SELECT * FROM food_logs WHERE ha_user_id = ? AND logged_at LIKE ? ORDER BY id DESC",
+            (uid, f"{target_day}%"),
         ).fetchall()
-        today_rows = conn.execute(
+        day_sum = conn.execute(
             """
             SELECT
                 COALESCE(SUM(calories), 0) AS calories,
@@ -2614,15 +2768,40 @@ def list_food(
             FROM food_logs
             WHERE ha_user_id = ? AND logged_at LIKE ?
             """,
-            (uid, f"{today_prefix}%"),
+            (uid, f"{target_day}%"),
         ).fetchone()
-    totals = {k: round(float(today_rows[k]), 1) for k in today_rows.keys()} if today_rows else {}
+        today_sum = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(calories), 0) AS calories,
+                COALESCE(SUM(protein_g), 0) AS protein_g,
+                COALESCE(SUM(carbs_g), 0) AS carbs_g,
+                COALESCE(SUM(fat_g), 0) AS fat_g,
+                COALESCE(SUM(fiber_g), 0) AS fiber_g,
+                COALESCE(SUM(sodium_mg), 0) AS sodium_mg,
+                COALESCE(SUM(potassium_mg), 0) AS potassium_mg,
+                COALESCE(SUM(vitamin_c_mg), 0) AS vitamin_c_mg,
+                COALESCE(SUM(vitamin_d_mcg), 0) AS vitamin_d_mcg,
+                COALESCE(SUM(iron_mg), 0) AS iron_mg
+            FROM food_logs
+            WHERE ha_user_id = ? AND logged_at LIKE ?
+            """,
+            (uid, f"{today_str}%"),
+        ).fetchone()
+
+    day_totals = {k: round(float(day_sum[k]), 1) for k in day_sum.keys()} if day_sum else {}
+    today_totals = {k: round(float(today_sum[k]), 1) for k in today_sum.keys()} if today_sum else {}
+
     return {
+        "day": target_day,
+        "today_date": today_str,
         "entries": [dict(r) for r in rows],
-        "today_totals": totals,
+        "day_totals": day_totals,
+        "today_totals": today_totals,
+        "goals": goals,
         "targets": {
-            "calorie_target": float(user.get("calorie_target") or 2400),
-            "protein_target": float(user.get("protein_target") or 160),
+            "calorie_target": goals["calories_kcal"],
+            "protein_target": goals["protein_g"],
         },
     }
 
@@ -3066,6 +3245,18 @@ def ask_coach(
                 "carbs_g": 60,
                 "fat_g": 12,
             },
+            "nutrition_goals": {
+                "calories_kcal": 2500,
+                "protein_g": 170,
+                "carbs_g": 270,
+                "fat_g": 75,
+                "fiber_g": 35,
+                "sodium_mg": 2300,
+                "potassium_mg": 3800,
+                "iron_mg": 18,
+                "vitamin_c_mg": 100,
+                "vitamin_d_mcg": 25,
+            },
         },
     }
 
@@ -3081,6 +3272,7 @@ def ask_coach(
         "- If the user asks to start a workout right now (either an existing template from saved_templates/scheduled_workouts or a new session), "
         "set action.type='start_workout' and provide either 'template_id' (if matching saved_templates) or 'title' + 'exercises'.\n"
         "- If the user asks to log food/a meal, set action.type='log_food' and fill 'food'.\n"
+        "- If the user asks to set or update their macro or micronutrient nutrition goals/targets, set action.type='set_nutrition_goals' and fill 'nutrition_goals'.\n"
         "- Otherwise set action.type='none' and answer clearly in 'reply'.\n\n"
         f"Current App Context: {json.dumps(context_payload)}\n\n"
         f"User message: {req.prompt}"
@@ -3203,6 +3395,25 @@ def ask_coach(
                     )
                     create_food(food_payload, x_remote_user_id=x_remote_user_id, x_remote_user_name=x_remote_user_name, x_remote_user_display_name=x_remote_user_display_name)
                     executed_actions.append({"type": "food_logged", "food_name": fname})
+
+            elif act_type in ("set_nutrition_goals", "update_nutrition_goals", "set_goals"):
+                ng = act.get("nutrition_goals") or {}
+                with get_conn() as conn:
+                    cur_g = _get_nutrition_goals(conn, uid, user)
+                    goals_payload = NutritionGoalsUpdate(
+                        calories_kcal=float(ng.get("calories_kcal") if ng.get("calories_kcal") is not None else cur_g["calories_kcal"]),
+                        protein_g=float(ng.get("protein_g") if ng.get("protein_g") is not None else cur_g["protein_g"]),
+                        carbs_g=float(ng.get("carbs_g") if ng.get("carbs_g") is not None else cur_g["carbs_g"]),
+                        fat_g=float(ng.get("fat_g") if ng.get("fat_g") is not None else cur_g["fat_g"]),
+                        fiber_g=float(ng.get("fiber_g") if ng.get("fiber_g") is not None else cur_g["fiber_g"]),
+                        sodium_mg=float(ng.get("sodium_mg") if ng.get("sodium_mg") is not None else cur_g["sodium_mg"]),
+                        potassium_mg=float(ng.get("potassium_mg") if ng.get("potassium_mg") is not None else cur_g["potassium_mg"]),
+                        iron_mg=float(ng.get("iron_mg") if ng.get("iron_mg") is not None else cur_g["iron_mg"]),
+                        vitamin_c_mg=float(ng.get("vitamin_c_mg") if ng.get("vitamin_c_mg") is not None else cur_g["vitamin_c_mg"]),
+                        vitamin_d_mcg=float(ng.get("vitamin_d_mcg") if ng.get("vitamin_d_mcg") is not None else cur_g["vitamin_d_mcg"]),
+                    )
+                    _save_nutrition_goals(conn, uid, goals_payload)
+                executed_actions.append({"type": "nutrition_goals_updated"})
 
     except Exception:
         reply_text = speech
@@ -4516,7 +4727,10 @@ def ui() -> HTMLResponse:
     <!-- ==================== FOOD LOG TAB ==================== -->
     <div id="view-food" class="view">
       <div class="card" style="margin-bottom: 16px;">
-        <h2>Today's Macros &amp; Micros</h2>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <h2 style="margin: 0;">Daily Macros &amp; Micros vs Goals (<span id="food-summary-day">Today</span>)</h2>
+          <span class="muted">Ask Coach in chat to update your nutrition goals</span>
+        </div>
         <div class="stats-grid" id="nutrition-totals"></div>
       </div>
 
@@ -4597,9 +4811,75 @@ def ui() -> HTMLResponse:
         </div>
 
         <div class="card">
-          <h2>Food History</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <h2 style="margin: 0;">Food Log</h2>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <button type="button" class="small secondary" onclick="shiftFoodDay(-1)">‹ Prev</button>
+              <input id="food-day-picker" type="date" style="width: auto; margin-top: 0; padding: 4px 8px; font-size: 0.82rem;" onchange="onFoodDayPickerChange(this.value)" />
+              <button type="button" class="small secondary" id="food-next-day-btn" onclick="shiftFoodDay(1)">Next ›</button>
+            </div>
+          </div>
           <div id="food-list" class="muted">Loading...</div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Macro &amp; Micronutrient Daily Goals</h2>
+        <div class="muted">Set daily targets for each macro and micronutrient, or ask Coach in chat to tune them for your goals.</div>
+        <form id="nutrition-goals-form">
+          <div class="muted" style="margin-top: 10px; font-weight: 600;">Macro Goals</div>
+          <div class="row-3">
+            <div>
+              <label>Calories (kcal)</label>
+              <input id="g-cal" type="number" step="10" value="2400" />
+            </div>
+            <div>
+              <label>Protein (g)</label>
+              <input id="g-pro" type="number" step="1" value="160" />
+            </div>
+            <div>
+              <label>Carbs (g)</label>
+              <input id="g-carb" type="number" step="1" value="260" />
+            </div>
+          </div>
+          <div class="row-2">
+            <div>
+              <label>Fat (g)</label>
+              <input id="g-fat" type="number" step="1" value="75" />
+            </div>
+            <div>
+              <label>Fiber (g)</label>
+              <input id="g-fib" type="number" step="1" value="32" />
+            </div>
+          </div>
+          <div class="muted" style="margin-top: 10px; font-weight: 600;">Micro Goals</div>
+          <div class="row-3">
+            <div>
+              <label>Sodium (mg)</label>
+              <input id="g-sod" type="number" step="10" value="2300" />
+            </div>
+            <div>
+              <label>Potassium (mg)</label>
+              <input id="g-pot" type="number" step="50" value="3500" />
+            </div>
+            <div>
+              <label>Iron (mg)</label>
+              <input id="g-iron" type="number" step="0.5" value="18" />
+            </div>
+          </div>
+          <div class="row-2">
+            <div>
+              <label>Vitamin C (mg)</label>
+              <input id="g-vitc" type="number" step="1" value="90" />
+            </div>
+            <div>
+              <label>Vitamin D (mcg)</label>
+              <input id="g-vitd" type="number" step="1" value="20" />
+            </div>
+          </div>
+          <button type="submit">Save Nutrition Goals</button>
+        </form>
+        <div class="muted" id="food-goals-msg" style="margin-top: 6px;"></div>
       </div>
     </div>
 
@@ -6891,53 +7171,165 @@ def ui() -> HTMLResponse:
       await loadCharts();
     }
 
+    let selectedFoodDay = new Date().toISOString().slice(0, 10);
+
+    function shiftFoodDay(deltaDays) {
+      const cur = new Date(`${selectedFoodDay}T12:00:00Z`);
+      cur.setUTCDate(cur.getUTCDate() + deltaDays);
+      selectedFoodDay = cur.toISOString().slice(0, 10);
+      document.getElementById("food-day-picker").value = selectedFoodDay;
+      loadFood(selectedFoodDay);
+    }
+
+    function onFoodDayPickerChange(val) {
+      if (!val) return;
+      selectedFoodDay = val;
+      loadFood(selectedFoodDay);
+    }
+
+    function fillNutritionGoalsForm(goals) {
+      if (!goals) return;
+      document.getElementById("g-cal").value = goals.calories_kcal ?? 2400;
+      document.getElementById("g-pro").value = goals.protein_g ?? 160;
+      document.getElementById("g-carb").value = goals.carbs_g ?? 260;
+      document.getElementById("g-fat").value = goals.fat_g ?? 75;
+      document.getElementById("g-fib").value = goals.fiber_g ?? 32;
+      document.getElementById("g-sod").value = goals.sodium_mg ?? 2300;
+      document.getElementById("g-pot").value = goals.potassium_mg ?? 3500;
+      document.getElementById("g-iron").value = goals.iron_mg ?? 18;
+      document.getElementById("g-vitc").value = goals.vitamin_c_mg ?? 90;
+      document.getElementById("g-vitd").value = goals.vitamin_d_mcg ?? 20;
+    }
+
     function renderNutrition(data) {
       foodSummary = data;
-      const t = data.today_totals || {};
-      const boxes = [
-        { label: "Calories", val: `${t.calories ?? 0} kcal` },
-        { label: "Protein", val: `${t.protein_g ?? 0} g` },
-        { label: "Carbs", val: `${t.carbs_g ?? 0} g` },
-        { label: "Fat", val: `${t.fat_g ?? 0} g` },
-        { label: "Fiber", val: `${t.fiber_g ?? 0} g` },
-        { label: "Sodium", val: `${t.sodium_mg ?? 0} mg` },
-        { label: "Potassium", val: `${t.potassium_mg ?? 0} mg` },
-        { label: "Iron", val: `${t.iron_mg ?? 0} mg` },
-        { label: "Vit C", val: `${t.vitamin_c_mg ?? 0} mg` },
-        { label: "Vit D", val: `${t.vitamin_d_mcg ?? 0} mcg` },
+      const dayLabel = data.day || selectedFoodDay;
+      const todayStr = data.today_date || new Date().toISOString().slice(0, 10);
+      document.getElementById("food-summary-day").textContent = dayLabel === todayStr ? `Today (${dayLabel})` : dayLabel;
+      document.getElementById("food-day-picker").value = dayLabel;
+
+      const t = data.day_totals || data.today_totals || {};
+      const g = data.goals || {
+        calories_kcal: 2400, protein_g: 160, carbs_g: 260, fat_g: 75, fiber_g: 32,
+        sodium_mg: 2300, potassium_mg: 3500, iron_mg: 18, vitamin_c_mg: 90, vitamin_d_mcg: 20,
+      };
+      fillNutritionGoalsForm(g);
+
+      const items = [
+        { label: "Calories", cur: t.calories ?? 0, goal: g.calories_kcal, unit: "kcal" },
+        { label: "Protein", cur: t.protein_g ?? 0, goal: g.protein_g, unit: "g" },
+        { label: "Carbs", cur: t.carbs_g ?? 0, goal: g.carbs_g, unit: "g" },
+        { label: "Fat", cur: t.fat_g ?? 0, goal: g.fat_g, unit: "g" },
+        { label: "Fiber", cur: t.fiber_g ?? 0, goal: g.fiber_g, unit: "g" },
+        { label: "Sodium", cur: t.sodium_mg ?? 0, goal: g.sodium_mg, unit: "mg" },
+        { label: "Potassium", cur: t.potassium_mg ?? 0, goal: g.potassium_mg, unit: "mg" },
+        { label: "Iron", cur: t.iron_mg ?? 0, goal: g.iron_mg, unit: "mg" },
+        { label: "Vit C", cur: t.vitamin_c_mg ?? 0, goal: g.vitamin_c_mg, unit: "mg" },
+        { label: "Vit D", cur: t.vitamin_d_mcg ?? 0, goal: g.vitamin_d_mcg, unit: "mcg" },
       ];
-      document.getElementById("nutrition-totals").innerHTML = boxes.map(b => `
-        <div class="stat-box">
-          <div class="stat-label">${b.label}</div>
-          <div class="stat-val" style="font-size: 1.08rem;">${b.val}</div>
-        </div>
-      `).join("");
+      document.getElementById("nutrition-totals").innerHTML = items.map(b => {
+        const goalNum = Math.max(1, Number(b.goal || 1));
+        const pct = Math.min(100, Math.round((Number(b.cur || 0) / goalNum) * 100));
+        return `
+          <div class="stat-box">
+            <div class="stat-label">${b.label}</div>
+            <div class="stat-val" style="font-size: 1.04rem;">${b.cur} / ${b.goal} ${b.unit}</div>
+            <div class="prog-track"><div class="prog-fill" style="width: ${pct}%;"></div></div>
+            <div class="stat-sub">${pct}% of goal</div>
+          </div>
+        `;
+      }).join("");
       renderDailySummaryStrip();
 
       const entries = data.entries || [];
       const listEl = document.getElementById("food-list");
       if (!entries.length) {
-        listEl.textContent = "No food logged yet.";
+        listEl.innerHTML = `<div class="muted">No food logged on ${dayLabel}.</div>`;
         return;
       }
-      listEl.innerHTML = entries.map(f => `
-        <div class="food-item">
-          <div>
-            <strong>${f.food_name}</strong> <span class="muted">(${f.meal_type} • ${String(f.logged_at || "").slice(0, 16).replace("T", " ")})</span><br/>
-            <span class="muted">Macros: ${f.calories} kcal | P ${f.protein_g}g | C ${f.carbs_g}g | F ${f.fat_g}g | Fib ${f.fiber_g}g</span><br/>
-            <span class="muted">Micros: Na ${f.sodium_mg}mg | K ${f.potassium_mg}mg | Fe ${f.iron_mg}mg | VitC ${f.vitamin_c_mg}mg | VitD ${f.vitamin_d_mcg}mcg</span>
-            ${f.notes ? `<div>${f.notes}</div>` : ""}
+
+      const dayCal = Number(t.calories || 0);
+      const dayPro = Number(t.protein_g || 0);
+      const dayCarb = Number(t.carbs_g || 0);
+      const dayFat = Number(t.fat_g || 0);
+      const dayFib = Number(t.fiber_g || 0);
+      const pctOf = (val, tot) => tot > 0 ? `${Math.round((Number(val || 0) / tot) * 1000) / 10}%` : "0%";
+
+      const mealOrder = ["Breakfast", "Lunch", "Dinner", "Snack", "Post-Workout", "Meal"];
+      const grouped = {};
+      for (const f of entries) {
+        const mt = f.meal_type || "Meal";
+        if (!grouped[mt]) grouped[mt] = [];
+        grouped[mt].push(f);
+      }
+      const orderedMeals = [
+        ...mealOrder.filter(m => grouped[m]),
+        ...Object.keys(grouped).filter(m => !mealOrder.includes(m)),
+      ];
+
+      listEl.innerHTML = orderedMeals.map(mealName => {
+        const mEntries = grouped[mealName];
+        const rowsHtml = mEntries.map(f => `
+          <div class="food-item">
+            <div>
+              <strong>${f.food_name}</strong> <span class="muted">(${String(f.logged_at || "").slice(11, 16)})</span><br/>
+              <span class="muted">
+                Cal: ${f.calories} kcal (${pctOf(f.calories, dayCal)}) •
+                P: ${f.protein_g}g (${pctOf(f.protein_g, dayPro)}) •
+                C: ${f.carbs_g}g (${pctOf(f.carbs_g, dayCarb)}) •
+                F: ${f.fat_g}g (${pctOf(f.fat_g, dayFat)}) •
+                Fib: ${f.fiber_g}g (${pctOf(f.fiber_g, dayFib)})
+              </span><br/>
+              <span class="muted">Micros: Na ${f.sodium_mg}mg | K ${f.potassium_mg}mg | Fe ${f.iron_mg}mg | VitC ${f.vitamin_c_mg}mg | VitD ${f.vitamin_d_mcg}mcg</span>
+              ${f.notes ? `<div>${f.notes}</div>` : ""}
+            </div>
+            <button type="button" class="danger" onclick="deleteFood(${f.id})">Delete</button>
           </div>
-          <button type="button" class="danger" onclick="deleteFood(${f.id})">Delete</button>
-        </div>
-      `).join("");
+        `).join("");
+        return `
+          <div class="group-card" style="margin-bottom: 10px;">
+            <div class="group-title">${mealName} (${mEntries.length})</div>
+            ${rowsHtml}
+          </div>
+        `;
+      }).join("");
     }
 
-    async function loadFood() {
-      const res = await fetch("./api/food");
+    async function loadFood(dayStr = null) {
+      const target = dayStr || selectedFoodDay || new Date().toISOString().slice(0, 10);
+      selectedFoodDay = target;
+      const res = await fetch(`./api/food?day=${encodeURIComponent(target)}`);
       const data = await res.json();
       renderNutrition(data);
     }
+
+    document.getElementById("nutrition-goals-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById("food-goals-msg");
+      const body = {
+        calories_kcal: Number(document.getElementById("g-cal").value || 2400),
+        protein_g: Number(document.getElementById("g-pro").value || 160),
+        carbs_g: Number(document.getElementById("g-carb").value || 260),
+        fat_g: Number(document.getElementById("g-fat").value || 75),
+        fiber_g: Number(document.getElementById("g-fib").value || 32),
+        sodium_mg: Number(document.getElementById("g-sod").value || 2300),
+        potassium_mg: Number(document.getElementById("g-pot").value || 3500),
+        iron_mg: Number(document.getElementById("g-iron").value || 18),
+        vitamin_c_mg: Number(document.getElementById("g-vitc").value || 90),
+        vitamin_d_mcg: Number(document.getElementById("g-vitd").value || 20),
+      };
+      const res = await fetch("./api/nutrition/goals", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        msg.textContent = "Macro & micronutrient goals saved!";
+        await loadFood(selectedFoodDay);
+      } else {
+        msg.textContent = "Failed to save nutrition goals.";
+      }
+    });
 
     document.getElementById("food-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -7075,6 +7467,9 @@ def ui() -> HTMLResponse:
           } else if (act.type === "food_logged") {
             badges.push(`Logged food: ${act.food_name}`);
             await loadFood();
+          } else if (act.type === "nutrition_goals_updated") {
+            badges.push("Updated macro & micro nutrition goals");
+            await loadFood(selectedFoodDay);
           }
         }
 
