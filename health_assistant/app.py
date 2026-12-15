@@ -124,6 +124,8 @@ DEFAULT_RECOVERY_HOURS: dict[str, int] = {
 
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+MEDIA_DIR = DATA_DIR / "media"
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "health_assistant.db"
 
 
@@ -1080,6 +1082,10 @@ class PlateUpsert(BaseModel):
     weight: float = Field(..., gt=0)
     quantity: int = Field(..., ge=0, le=100)
     unit: str = Field(default="kg", max_length=10)
+
+
+class ExerciseMediaUpdate(BaseModel):
+    demo_media_url: str = Field(default="", max_length=600)
 
 
 class ExerciseCreate(BaseModel):
@@ -2569,6 +2575,42 @@ def delete_exercise(ex_id: int) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Exercise not found.")
     return {"deleted": ex_id}
+
+
+@app.put("/api/exercises/{ex_id}/media")
+def update_exercise_media(ex_id: int, payload: ExerciseMediaUpdate) -> dict[str, Any]:
+    clean_url = payload.demo_media_url.strip()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE exercise_library SET demo_media_url = ? WHERE id = ?",
+            (clean_url, ex_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Exercise not found.")
+    return {"id": ex_id, "demo_media_url": clean_url}
+
+
+@app.get("/media/{filename}")
+def serve_exercise_media(filename: str):
+    safe_name = os.path.basename(filename)
+    if not safe_name or safe_name != filename or safe_name.startswith("."):
+        raise HTTPException(status_code=400, detail="Invalid media filename.")
+    file_path = MEDIA_DIR / safe_name
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found.")
+    ext = file_path.suffix.lower()
+    mime_map = {
+        ".gif": "image/gif",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }
+    media_type = mime_map.get(ext, "application/octet-stream")
+    return Response(content=file_path.read_bytes(), media_type=media_type)
 
 
 # ---------------- Workout Templates (Builder) ----------------
@@ -4766,6 +4808,8 @@ def ui() -> HTMLResponse:
                   <input id="ex-rest" type="number" value="90" />
                 </div>
               </div>
+              <label>Demo GIF / Video URL (optional)</label>
+              <input id="ex-demo-url" placeholder="e.g. ./media/squat_ryu.gif or https://..." />
               <label>Equipment Required</label>
               <div class="eq-checks" id="ex-eq-checkboxes"></div>
               <button type="submit">Add Exercise</button>
@@ -6809,13 +6853,21 @@ def ui() -> HTMLResponse:
         const lastStr = ex.last_logged
           ? ` • Last: ${ex.last_logged.actual_weight ?? 0} × ${ex.last_logged.actual_reps ?? 0}`
           : "";
+        const hasDemo = Boolean((ex.demo_media_url || "").trim());
+        const demoBadge = hasDemo ? `<span class="badge ok">Demo Linked</span>` : "";
         return `
           <div class="list-row">
-            <div>
+            <div style="flex: 1;">
               <strong>${ex.name}</strong> <span class="badge">${ex.muscle_group}</span>
               ${ex.uses_plates ? `<span class="badge ok">Plates (${ex.bar_weight} bar)</span>` : ""}
+              ${demoBadge}
               <br/>
               <span class="muted">Equipment: ${eqStr} • Rest: ${ex.default_rest_sec}s${lastStr}</span>
+              ${hasDemo ? `<div style="margin-top: 6px;"><img src="${ex.demo_media_url}" alt="${ex.name} demo" style="max-width: 180px; border-radius: 8px; border: 1px solid var(--border);" onerror="this.style.display=\'none\'" /></div>` : ""}
+              <div class="row-2" style="gap: 6px; margin-top: 6px;">
+                <input id="demo-url-input-${ex.id}" value="${(ex.demo_media_url || "").replace(/"/g, "&quot;")}" placeholder="Demo GIF / MP4 URL or ./media/..." style="margin-top: 0; padding: 5px 8px; font-size: 0.8rem;" />
+                <button type="button" class="small secondary" onclick="saveExerciseMedia(${ex.id})">Save Demo URL</button>
+              </div>
             </div>
             <button type="button" class="danger" onclick="deleteExercise(${ex.id})">Delete</button>
           </div>
@@ -6928,6 +6980,7 @@ def ui() -> HTMLResponse:
         uses_plates: document.getElementById("ex-uses-plates").value === "1",
         bar_weight: Number(document.getElementById("ex-bar-weight").value || 0),
         default_rest_sec: Number(document.getElementById("ex-rest").value || 90),
+        demo_media_url: document.getElementById("ex-demo-url").value.trim(),
         equipment_required: checkedEq,
       };
       const res = await fetch("./api/exercises", {
@@ -6937,10 +6990,25 @@ def ui() -> HTMLResponse:
       });
       if (res.ok) {
         document.getElementById("ex-name").value = "";
+        document.getElementById("ex-demo-url").value = "";
         document.querySelectorAll("#ex-eq-checkboxes input:checked, #ex-sec-muscles input:checked").forEach(c => { c.checked = false; });
         await loadEquipmentAndLibrary();
       }
     });
+
+    async function saveExerciseMedia(exId) {
+      const inp = document.getElementById(`demo-url-input-${exId}`);
+      if (!inp) return;
+      const demo_media_url = inp.value.trim();
+      const res = await fetch(`./api/exercises/${exId}/media`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ demo_media_url }),
+      });
+      if (res.ok) {
+        await loadEquipmentAndLibrary();
+      }
+    }
 
     async function deleteExercise(id) {
       await fetch(`./api/exercises/${id}`, { method: "DELETE" });
@@ -7296,6 +7364,16 @@ def ui() -> HTMLResponse:
               <button type="button" class="small secondary" onclick="event.stopPropagation(); addSetToLiveBlock(${bIdx})">+ Set</button>
             </div>
             ${plateInfo ? `<div style="margin-top: 6px;"><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span></div>` : ""}
+            ${(() => {
+              const libEx = exerciseLibrary.find(e => e.name.toLowerCase() === blk.exercise_name.toLowerCase());
+              const mUrl = (blk.demo_media_url || libEx?.demo_media_url || "").trim();
+              if (!mUrl) return "";
+              const isVid = mUrl.toLowerCase().endsWith(".mp4") || mUrl.toLowerCase().endsWith(".webm") || mUrl.toLowerCase().endsWith(".mov");
+              if (isVid) {
+                return `<div style="margin-top: 8px;"><video src="${mUrl}" autoplay loop muted playsinline style="width: 100%; max-width: 260px; border-radius: 8px; border: 1px solid var(--border);"></video></div>`;
+              }
+              return `<div style="margin-top: 8px;"><img src="${mUrl}" alt="${blk.exercise_name} form demo" style="width: 100%; max-width: 260px; border-radius: 8px; border: 1px solid var(--border);" onerror="this.style.display=\'none\'" /></div>`;
+            })()}
             <table class="set-table" onclick="event.stopPropagation()">
               <thead>
                 <tr>
