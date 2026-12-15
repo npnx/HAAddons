@@ -1084,6 +1084,13 @@ class PlateUpsert(BaseModel):
     unit: str = Field(default="kg", max_length=10)
 
 
+class MediaSyncRequest(BaseModel):
+    repo_url: str = Field(..., min_length=5, max_length=400)
+    branch: str = Field(default="main", max_length=80)
+    media_path: str = Field(default="health_assistant/media", max_length=300)
+    exercise_id: int | None = None
+
+
 class ExerciseMediaUpdate(BaseModel):
     demo_media_url: str = Field(default="", max_length=600)
 
@@ -2611,6 +2618,107 @@ def serve_exercise_media(filename: str):
     }
     media_type = mime_map.get(ext, "application/octet-stream")
     return Response(content=file_path.read_bytes(), media_type=media_type)
+
+
+def _github_raw_base(repo_url: str, branch: str, media_path: str) -> str:
+    clean_url = repo_url.strip().rstrip("/")
+    clean_branch = (branch or "main").strip().strip("/")
+    clean_sub = (media_path or "").strip().strip("/")
+    if clean_url.endswith(".git"):
+        clean_url = clean_url[:-4]
+    if "raw.githubusercontent.com" in clean_url:
+        parts = [clean_url]
+        if clean_sub:
+            parts.append(clean_sub)
+        return "/".join(parts)
+    # Convert https://github.com/<owner>/<repo> -> https://raw.githubusercontent.com/<owner>/<repo>/<branch>/<media_path>
+    m = re.match(r"^https?://github\.com/([^/]+)/([^/]+)$", clean_url)
+    if m:
+        owner, repo = m.group(1), m.group(2)
+        parts = [f"https://raw.githubusercontent.com/{owner}/{repo}/{clean_branch}"]
+        if clean_sub:
+            parts.append(clean_sub)
+        return "/".join(parts)
+    raise HTTPException(
+        status_code=400,
+        detail="Provide a valid GitHub repo URL (https://github.com/owner/repo) or raw base URL.",
+    )
+
+
+def _github_contents_api_url(repo_url: str, branch: str, media_path: str) -> str:
+    clean_url = repo_url.strip().rstrip("/")
+    if clean_url.endswith(".git"):
+        clean_url = clean_url[:-4]
+    m = re.match(r"^https?://github\.com/([^/]+)/([^/]+)$", clean_url)
+    if not m:
+        raise HTTPException(
+            status_code=400,
+            detail="Auto-listing requires a https://github.com/owner/repo URL.",
+        )
+    owner, repo = m.group(1), m.group(2)
+    clean_sub = (media_path or "").strip().strip("/")
+    clean_branch = (branch or "main").strip().strip("/")
+    base = f"https://api.github.com/repos/{owner}/{repo}/contents"
+    if clean_sub:
+        base = f"{base}/{clean_sub}"
+    return f"{base}?ref={clean_branch}"
+
+
+@app.post("/api/media/sync-github")
+def sync_media_from_github(payload: MediaSyncRequest) -> dict[str, Any]:
+    raw_base = _github_raw_base(payload.repo_url, payload.branch, payload.media_path)
+    allowed_exts = {".gif", ".mp4", ".webm", ".mov", ".jpg", ".jpeg", ".png", ".webp"}
+    downloaded: list[str] = []
+    errors: list[str] = []
+
+    try:
+        api_url = _github_contents_api_url(payload.repo_url, payload.branch, payload.media_path)
+        resp = requests.get(api_url, timeout=12)
+        resp.raise_for_status()
+        entries = resp.json()
+        if not isinstance(entries, list):
+            raise HTTPException(status_code=400, detail="GitHub path did not return a directory listing.")
+
+        for item in entries:
+            if item.get("type") != "file":
+                continue
+            fname = os.path.basename(str(item.get("name") or ""))
+            ext = Path(fname).suffix.lower()
+            if not fname or ext not in allowed_exts:
+                continue
+            dl_url = item.get("download_url") or f"{raw_base}/{fname}"
+            f_resp = requests.get(dl_url, timeout=20)
+            f_resp.raise_for_status()
+            target_file = MEDIA_DIR / fname
+            target_file.write_bytes(f_resp.content)
+            downloaded.append(fname)
+    except HTTPException:
+        raise
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to fetch media from GitHub: {exc}",
+        ) from exc
+
+    linked_exercise_id = None
+    if payload.exercise_id and downloaded:
+        chosen = downloaded[0]
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE exercise_library SET demo_media_url = ? WHERE id = ?",
+                (f"./media/{chosen}", int(payload.exercise_id)),
+            )
+            conn.commit()
+            if cur.rowcount > 0:
+                linked_exercise_id = int(payload.exercise_id)
+
+    return {
+        "downloaded": downloaded,
+        "count": len(downloaded),
+        "media_dir": str(MEDIA_DIR),
+        "linked_exercise_id": linked_exercise_id,
+        "errors": errors,
+    }
 
 
 # ---------------- Workout Templates (Builder) ----------------
@@ -4815,6 +4923,25 @@ def ui() -> HTMLResponse:
               <button type="submit">Add Exercise</button>
             </form>
             <div id="exercise-library-list" style="margin-top: 12px;"></div>
+
+            <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
+              <h3>Download Demo Media from GitHub Repo</h3>
+              <div class="muted">Pulls GIF/MP4/WebM demo files from a GitHub folder into persistent app storage (<code class="inline">/data/media</code>).</div>
+              <label>GitHub Repo URL</label>
+              <input id="gh-media-repo" placeholder="https://github.com/your-user/ha-custom-repo" />
+              <div class="row-2">
+                <div>
+                  <label>Branch</label>
+                  <input id="gh-media-branch" value="main" />
+                </div>
+                <div>
+                  <label>Folder Path in Repo</label>
+                  <input id="gh-media-path" value="health_assistant/media" />
+                </div>
+              </div>
+              <button type="button" class="secondary" onclick="syncMediaFromGitHub()">Download Media to App Storage</button>
+              <div class="muted" id="gh-media-msg" style="margin-top: 6px;"></div>
+            </div>
           </div>
 
           <div>
@@ -6995,6 +7122,31 @@ def ui() -> HTMLResponse:
         await loadEquipmentAndLibrary();
       }
     });
+
+    async function syncMediaFromGitHub() {
+      const msg = document.getElementById("gh-media-msg");
+      const repo_url = document.getElementById("gh-media-repo").value.trim();
+      const branch = document.getElementById("gh-media-branch").value.trim() || "main";
+      const media_path = document.getElementById("gh-media-path").value.trim();
+      if (!repo_url) {
+        msg.textContent = "Enter a GitHub repository URL first.";
+        return;
+      }
+      msg.textContent = "Downloading media files...";
+      const res = await fetch("./api/media/sync-github", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url, branch, media_path }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.textContent = data.count
+          ? `Downloaded ${data.count} file(s): ${data.downloaded.join(", ")}. Link any file with ./media/<filename> below.`
+          : "No supported media files (.gif, .mp4, .webm, .mov, .png, .jpg) found at that path.";
+      } else {
+        msg.textContent = data.detail || "Failed to download from GitHub.";
+      }
+    }
 
     async function saveExerciseMedia(exId) {
       const inp = document.getElementById(`demo-url-input-${exId}`);
