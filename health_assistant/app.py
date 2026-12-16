@@ -6777,7 +6777,10 @@ def ui() -> HTMLResponse:
         : "Select an exercise to preview targeted muscles.";
     }
 
-    function renderLiveBodyMap() { return;
+    function renderLiveBodyMap() {
+      return;
+    }
+    function _unusedLiveBodyMapBody() {
       const primary = new Set();
       const workout = new Set();
       const secondary = new Set();
@@ -6804,9 +6807,7 @@ def ui() -> HTMLResponse:
 
       const gender = activeUser.gender || "male";
 
-      const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
-        ? "Active Session Muscles: " + allMuscles.map(formatMuscleLabel).join(", ")
-        : "Load a plan or add exercises to highlight trained muscles.";
+      return;
     }
 
     // ---------- Workout Calendar ----------
