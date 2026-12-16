@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, UploadFile, File
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
@@ -457,12 +457,14 @@ def init_db() -> None:
                 bar_weight REAL NOT NULL DEFAULT 0,
                 default_rest_sec INTEGER NOT NULL DEFAULT 90,
                 demo_media_url TEXT DEFAULT '',
+                focus_points TEXT DEFAULT '',
                 notes TEXT DEFAULT ''
             )
             """
         )
         ensure_column(conn, "exercise_library", "secondary_muscles", "TEXT DEFAULT '[]'")
         ensure_column(conn, "exercise_library", "demo_media_url", "TEXT DEFAULT ''")
+        ensure_column(conn, "exercise_library", "focus_points", "TEXT DEFAULT ''")
 
         conn.execute(
             """
@@ -541,27 +543,27 @@ def init_db() -> None:
         ex_count = conn.execute("SELECT COUNT(*) AS c FROM exercise_library").fetchone()["c"]
         if ex_count == 0:
             starter_ex = [
-                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, ""),
-                ("Incline Dumbbell Press", "Upper Chest", json.dumps(["Front Delts", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, ""),
-                ("Barbell Back Squat", "Quads", json.dumps(["Glutes", "Hamstrings", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, ""),
-                ("Romanian Deadlift", "Hamstrings", json.dumps(["Glutes", "Lower Back", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 120, ""),
-                ("Barbell Bent-Over Row", "Lats", json.dumps(["Upper Back", "Biceps", "Rear Delts", "Lower Back"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, ""),
-                ("Barbell Shrugs", "Traps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 75, ""),
-                ("Overhead Barbell Press", "Front Delts", json.dumps(["Side Delts", "Triceps", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, ""),
-                ("Dumbbell Lateral Raises", "Side Delts", json.dumps(["Traps"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
-                ("Pull-Ups", "Lats", json.dumps(["Upper Back", "Biceps", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, ""),
-                ("Barbell Bicep Curls", "Biceps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 60, ""),
-                ("Close-Grip Bench Press", "Triceps", json.dumps(["Chest", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench"]), 1, 20.0, 90, ""),
-                ("Hanging Leg Raises", "Abs", json.dumps(["Obliques", "Hip Flexors", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, ""),
-                ("Russian Twists", "Obliques", json.dumps(["Abs"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
-                ("Standing Calf Raises", "Calves", json.dumps([]), json.dumps(["Dumbbells"]), 0, 0.0, 60, ""),
-                ("Rowing Ergometer Intervals", "Upper Back", json.dumps(["Lats", "Quads", "Hamstrings", "Abs", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, ""),
+                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, "", "Retract shoulder blades, plant feet firmly, lower bar with control to mid-chest, press up without flaring elbows excessively."),
+                ("Incline Dumbbell Press", "Upper Chest", json.dumps(["Front Delts", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, "", "Set bench to 30-45 degrees, tuck elbows slightly, press up and slightly inward while keeping upper back pinned."),
+                ("Barbell Back Squat", "Quads", json.dumps(["Glutes", "Hamstrings", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, "", "Brace core, keep chest proud and spine neutral, sit hips back and down below parallel, track knees over toes."),
+                ("Romanian Deadlift", "Hamstrings", json.dumps(["Glutes", "Lower Back", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 120, "", "Soft knee bend, push hips straight back with neutral spine, keep bar close to legs until hamstring stretch, drive hips through."),
+                ("Barbell Bent-Over Row", "Lats", json.dumps(["Upper Back", "Biceps", "Rear Delts", "Lower Back"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, "", "Hinge torso to ~45 degrees with braced core and flat back, row bar toward lower ribs/upper abs, squeeze lats and mid-back."),
+                ("Barbell Shrugs", "Traps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 75, "", "Stand tall with braced core, elevate shoulders straight up toward ears without rolling, pause briefly at top."),
+                ("Overhead Barbell Press", "Front Delts", json.dumps(["Side Delts", "Triceps", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, "", "Squeeze glutes and abs, press bar overhead while moving head slightly back then through at lockout."),
+                ("Dumbbell Lateral Raises", "Side Delts", json.dumps(["Traps"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Slight elbow bend, lead with elbows up to shoulder height, control lowering without swinging torso."),
+                ("Pull-Ups", "Lats", json.dumps(["Upper Back", "Biceps", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, "", "Depress and engage lats from dead hang, pull chest toward bar without excessive kipping, lower under control."),
+                ("Barbell Bicep Curls", "Biceps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 60, "", "Keep elbows pinned beside torso, curl smoothly without momentum, squeeze biceps at top and lower slowly."),
+                ("Close-Grip Bench Press", "Triceps", json.dumps(["Chest", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench"]), 1, 20.0, 90, "", "Hands shoulder-width or slightly narrower, keep elbows tucked closer to ribs, lock out triceps cleanly."),
+                ("Hanging Leg Raises", "Abs", json.dumps(["Obliques", "Hip Flexors", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, "", "Dead hang with quiet shoulders, curl pelvis up to raise legs without swinging, lower slowly."),
+                ("Russian Twists", "Obliques", json.dumps(["Abs"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Brace abs, rotate ribcage smoothly side to side rather than just moving arms."),
+                ("Standing Calf Raises", "Calves", json.dumps([]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Full stretch at bottom, drive through balls of feet to high peak contraction, pause at top."),
+                ("Rowing Ergometer Intervals", "Upper Back", json.dumps(["Lats", "Quads", "Hamstrings", "Abs", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, "", "Drive with legs first, slight lean back at finish, pull handle to lower ribs, reverse sequence smoothly on recovery."),
             ]
             conn.executemany(
                 """
                 INSERT INTO exercise_library
-                    (name, muscle_group, secondary_muscles, equipment_required, uses_plates, bar_weight, default_rest_sec, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (name, muscle_group, secondary_muscles, equipment_required, uses_plates, bar_weight, default_rest_sec, demo_media_url, focus_points)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 starter_ex,
             )
@@ -1095,6 +1097,10 @@ class ExerciseMediaUpdate(BaseModel):
     demo_media_url: str = Field(default="", max_length=600)
 
 
+class ExerciseFocusUpdate(BaseModel):
+    focus_points: str = Field(default="", max_length=1000)
+
+
 class ExerciseCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     muscle_group: str = Field(default="Full Body", max_length=50)
@@ -1104,6 +1110,7 @@ class ExerciseCreate(BaseModel):
     bar_weight: float = Field(default=0.0, ge=0)
     default_rest_sec: int = Field(default=90, ge=0, le=900)
     demo_media_url: str = Field(default="", max_length=500)
+    focus_points: str = Field(default="", max_length=1000)
     notes: str = Field(default="", max_length=300)
 
 
@@ -2558,8 +2565,8 @@ def create_exercise(payload: ExerciseCreate) -> dict[str, Any]:
             cur = conn.execute(
                 """
                 INSERT INTO exercise_library
-                    (name, muscle_group, secondary_muscles, equipment_required, uses_plates, bar_weight, default_rest_sec, demo_media_url, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (name, muscle_group, secondary_muscles, equipment_required, uses_plates, bar_weight, default_rest_sec, demo_media_url, focus_points, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.name.strip(),
@@ -2570,6 +2577,7 @@ def create_exercise(payload: ExerciseCreate) -> dict[str, Any]:
                     float(payload.bar_weight) if payload.uses_plates else 0.0,
                     int(payload.default_rest_sec),
                     payload.demo_media_url.strip(),
+                    payload.focus_points.strip(),
                     payload.notes.strip(),
                 ),
             )
@@ -2601,6 +2609,79 @@ def update_exercise_media(ex_id: int, payload: ExerciseMediaUpdate) -> dict[str,
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Exercise not found.")
     return {"id": ex_id, "demo_media_url": clean_url}
+
+
+@app.put("/api/exercises/{ex_id}/focus")
+def update_exercise_focus(ex_id: int, payload: ExerciseFocusUpdate) -> dict[str, Any]:
+    clean_fp = payload.focus_points.strip()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE exercise_library SET focus_points = ? WHERE id = ?",
+            (clean_fp, ex_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Exercise not found.")
+    return {"id": ex_id, "focus_points": clean_fp}
+
+
+@app.post("/api/exercises/{ex_id}/upload-media")
+async def upload_exercise_media(ex_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+    raw_name = os.path.basename(file.filename or "demo.gif")
+    ext = Path(raw_name).suffix.lower()
+    allowed_exts = {".gif", ".mp4", ".webm", ".mov", ".jpg", ".jpeg", ".png", ".webp"}
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail=f"Unsupported media file type '{ext}'.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    safe_stem = re.sub(r"[^a-z0-9_]+", "_", Path(raw_name).stem.lower()).strip("_") or f"exercise_{ex_id}"
+    dest_name = f"{safe_stem}{ext}"
+    dest_path = MEDIA_DIR / dest_name
+    dest_path.write_bytes(content)
+    rel_url = f"./media/{dest_name}"
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE exercise_library SET demo_media_url = ? WHERE id = ?",
+            (rel_url, ex_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Exercise not found.")
+    return {"id": ex_id, "filename": dest_name, "demo_media_url": rel_url}
+
+
+@app.post("/api/media/auto-assign")
+def auto_assign_media_from_repo(payload: MediaSyncRequest) -> dict[str, Any]:
+    sync_res = sync_media_from_github(payload)
+    downloaded_files = sync_res.get("downloaded") or []
+    assigned: list[dict[str, str]] = []
+    with get_conn() as conn:
+        exercises = conn.execute("SELECT id, name, demo_media_url FROM exercise_library").fetchall()
+        for ex in exercises:
+            ex_slug = re.sub(r"[^a-z0-9]+", "_", (ex["name"] or "").lower()).strip("_")
+            if not ex_slug:
+                continue
+            matched_file = None
+            for fn in downloaded_files:
+                f_stem = Path(fn).stem.lower()
+                if f_stem == ex_slug or f_stem.startswith(f"{ex_slug}_"):
+                    matched_file = fn
+                    break
+            if matched_file:
+                url = f"./media/{matched_file}"
+                conn.execute(
+                    "UPDATE exercise_library SET demo_media_url = ? WHERE id = ?",
+                    (url, ex["id"]),
+                )
+                assigned.append({"exercise": ex["name"], "demo_media_url": url})
+        conn.commit()
+    return {
+        "downloaded_count": len(downloaded_files),
+        "downloaded": downloaded_files,
+        "assigned_count": len(assigned),
+        "assigned": assigned,
+    }
 
 
 @app.get("/media/{filename}")
@@ -2757,7 +2838,7 @@ def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[s
     ex_rows = conn.execute(
         """
         SELECT wte.*, el.uses_plates, el.bar_weight, el.equipment_required,
-               el.muscle_group, el.secondary_muscles, el.demo_media_url
+               el.muscle_group, el.secondary_muscles, el.demo_media_url, el.focus_points
         FROM workout_template_exercises wte
         LEFT JOIN exercise_library el
             ON (wte.exercise_id = el.id OR LOWER(wte.exercise_name) = LOWER(el.name))
@@ -4664,6 +4745,67 @@ def ui() -> HTMLResponse:
     }
     .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
     .icon-btn.active { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+    .live-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .live-split { grid-template-columns: 1fr; }
+    }
+    .live-media-pane {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-sizing: border-box;
+    }
+    .live-media-frame {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .live-media-frame img,
+    .live-media-frame video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .live-details-pane {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-sizing: border-box;
+    }
+    .rep-hero-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+    }
+    .rep-hero-val {
+      font-size: 2.1rem;
+      font-weight: 800;
+      line-height: 1.05;
+      color: var(--accent);
+    }
   </style>
 </head>
 <body>
@@ -4951,6 +5093,8 @@ def ui() -> HTMLResponse:
               </div>
               <label>Demo GIF / Video URL (optional)</label>
               <input id="ex-demo-url" placeholder="e.g. ./media/squat_ryu.gif or https://..." />
+              <label>Coaching Focus Points</label>
+              <textarea id="ex-focus-points" rows="2" placeholder="Key form cues: neutral spine, braced core, smooth tempo..."></textarea>
               <label>Equipment Required</label>
               <div class="eq-checks" id="ex-eq-checkboxes"></div>
               <button type="submit">Add Exercise</button>
@@ -4972,7 +5116,10 @@ def ui() -> HTMLResponse:
                   <input id="gh-media-path" value="health_assistant/media" />
                 </div>
               </div>
-              <button type="button" class="secondary" onclick="syncMediaFromGitHub()">Download Media to App Storage</button>
+              <div class="row-2" style="margin-top: 8px;">
+                <button type="button" class="secondary" style="margin-top: 0;" onclick="syncMediaFromGitHub()">Download Media</button>
+                <button type="button" style="margin-top: 0;" onclick="autoAssignMediaFromGitHub()">Download &amp; Auto-Assign</button>
+              </div>
               <div class="muted" id="gh-media-msg" style="margin-top: 6px;"></div>
             </div>
           </div>
@@ -5049,83 +5196,33 @@ def ui() -> HTMLResponse:
         </div>
       </div>
 
-      <div class="builder-layout">
-        <div>
-          <div class="card" style="margin-bottom: 16px;">
-            <div class="row-2">
-              <div>
-                <label style="margin-top: 0;">Load Saved Plan</label>
-                <div class="row-2" style="gap: 6px;">
-                  <select id="live-plan-select"></select>
-                  <button type="button" style="margin-top: 4px;" onclick="loadSelectedPlanIntoLive()">Load</button>
-                </div>
-              </div>
-              <div>
-                <label style="margin-top: 0;">Session Title</label>
-                <input id="live-session-title" placeholder="e.g. Upper Body Session" />
-              </div>
-            </div>
-            <div class="row-3" style="margin-top: 8px;">
-              <div>
-                <label>Quick-Add Exercise</label>
-                <select id="live-add-ex-select"></select>
-              </div>
-              <div>
-                <label>Sets × Reps @ Weight</label>
-                <div class="row-3" style="gap: 4px;">
-                  <input id="live-add-sets" type="number" value="3" min="1" />
-                  <input id="live-add-reps" type="number" value="10" min="1" />
-                  <input id="live-add-weight" type="number" step="0.5" value="20" min="0" />
-                </div>
-              </div>
-              <div>
-                <label>&nbsp;</label>
-                <button type="button" class="secondary" style="margin-top: 4px;" onclick="addAdHocExerciseToLive()">+ Add</button>
-              </div>
-            </div>
+      <input type="hidden" id="live-session-title" value="" />
+      <div id="live-exercises-container"></div>
+
+      <div class="card">
+        <h2>Finish &amp; Save Workout</h2>
+        <div class="row-4">
+          <div>
+            <label>Workout Date</label>
+            <input id="live-session-date" type="date" />
           </div>
-
-          <div id="live-exercises-container"></div>
-
-          <div class="card">
-            <h2>Finish &amp; Save Workout</h2>
-            <div class="row-4">
-              <div>
-                <label>Workout Date</label>
-                <input id="live-session-date" type="date" />
-              </div>
-              <div>
-                <label>Peak BPM</label>
-                <input id="live-hr-peak" type="number" placeholder="152" />
-              </div>
-              <div>
-                <label>Avg BPM</label>
-                <input id="live-hr-avg" type="number" placeholder="126" />
-              </div>
-              <div>
-                <label>Extra Entities</label>
-                <input id="live-extra-entities" placeholder="sensor.rower_distance" />
-              </div>
-            </div>
-            <label>Notes</label>
-            <textarea id="live-session-notes" rows="2" placeholder="Session notes"></textarea>
-            <button type="button" onclick="finishLiveWorkout()">Complete &amp; Save Workout</button>
-            <div class="muted" id="live-save-msg" style="margin-top: 8px;"></div>
+          <div>
+            <label>Peak BPM</label>
+            <input id="live-hr-peak" type="number" placeholder="152" />
+          </div>
+          <div>
+            <label>Avg BPM</label>
+            <input id="live-hr-avg" type="number" placeholder="126" />
+          </div>
+          <div>
+            <label>Extra Entities</label>
+            <input id="live-extra-entities" placeholder="sensor.rower_distance" />
           </div>
         </div>
-
-        <div class="card" style="align-self: start;">
-          <h2>Body Map • <span id="live-gender-label">Male</span></h2>
-          <div class="body-map-box">
-            <div id="live-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
-            <div class="legend-row">
-              <span><i class="dot" style="background: #f97316;"></i>Focused Exercise</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.64);"></i>Workout Muscles</span>
-              <span><i class="dot" style="background: rgba(249,115,22,0.36);"></i>Secondary</span>
-            </div>
-          </div>
-          <div id="live-muscle-summary" class="muted" style="margin-top: 10px; text-align: center;"></div>
-        </div>
+        <label>Notes</label>
+        <textarea id="live-session-notes" rows="2" placeholder="Session notes"></textarea>
+        <button type="button" onclick="finishLiveWorkout()">Complete &amp; Save Workout</button>
+        <div class="muted" id="live-save-msg" style="margin-top: 8px;"></div>
       </div>
     </div>
 
@@ -6670,7 +6767,7 @@ def ui() -> HTMLResponse:
         : "Select an exercise to preview targeted muscles.";
     }
 
-    function renderLiveBodyMap() {
+    function renderLiveBodyMap() { return;
       const primary = new Set();
       const workout = new Set();
       const secondary = new Set();
@@ -6696,11 +6793,8 @@ def ui() -> HTMLResponse:
       });
 
       const gender = activeUser.gender || "male";
-      document.getElementById("live-gender-label").textContent = gender === "female" ? "Female" : "Male";
-      document.getElementById("live-body-svg-wrap").innerHTML = buildAnatomicalSvg(gender, primary, workout, secondary);
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
-      document.getElementById("live-muscle-summary").textContent = allMuscles.length
         ? "Active Session Muscles: " + allMuscles.map(formatMuscleLabel).join(", ")
         : "Load a plan or add exercises to highlight trained muscles.";
     }
@@ -7023,10 +7117,19 @@ def ui() -> HTMLResponse:
               ${demoBadge}
               <br/>
               <span class="muted">Equipment: ${eqStr} • Rest: ${ex.default_rest_sec}s${lastStr}</span>
+              ${ex.focus_points ? `<div class="muted" style="margin-top: 4px; color: var(--text);"><strong>Focus:</strong> ${ex.focus_points}</div>` : ""}
               ${hasDemo ? `<div style="margin-top: 6px;"><img src="${ex.demo_media_url}" alt="${ex.name} demo" style="max-width: 180px; border-radius: 8px; border: 1px solid var(--border);" onerror="this.style.display=\'none\'" /></div>` : ""}
               <div class="row-2" style="gap: 6px; margin-top: 6px;">
                 <input id="demo-url-input-${ex.id}" value="${(ex.demo_media_url || "").replace(/"/g, "&quot;")}" placeholder="Demo GIF / MP4 URL or ./media/..." style="margin-top: 0; padding: 5px 8px; font-size: 0.8rem;" />
                 <button type="button" class="small secondary" onclick="saveExerciseMedia(${ex.id})">Save Demo URL</button>
+              </div>
+              <div class="row-2" style="gap: 6px; margin-top: 6px;">
+                <input id="demo-file-input-${ex.id}" type="file" accept="video/mp4,video/webm,video/quicktime,image/gif,image/png,image/jpeg,image/webp" style="margin-top: 0; padding: 4px; font-size: 0.78rem;" />
+                <button type="button" class="small secondary" onclick="uploadReplacementMedia(${ex.id})">Upload Replacement</button>
+              </div>
+              <div class="row-2" style="gap: 6px; margin-top: 6px;">
+                <input id="focus-input-${ex.id}" value="${(ex.focus_points || "").replace(/"/g, "&quot;")}" placeholder="Focus points / cues..." style="margin-top: 0; padding: 5px 8px; font-size: 0.8rem;" />
+                <button type="button" class="small secondary" onclick="saveExerciseFocus(${ex.id})">Save Focus Points</button>
               </div>
             </div>
             <button type="button" class="danger" onclick="deleteExercise(${ex.id})">Delete</button>
@@ -7040,7 +7143,6 @@ def ui() -> HTMLResponse:
         `<option value="${ex.id}">${ex.name} (${ex.muscle_group})</option>`
       ).join("");
       document.getElementById("builder-ex-select").innerHTML = opts;
-      document.getElementById("live-add-ex-select").innerHTML = opts;
       onBuilderExerciseSelect();
     }
 
@@ -7141,6 +7243,7 @@ def ui() -> HTMLResponse:
         bar_weight: Number(document.getElementById("ex-bar-weight").value || 0),
         default_rest_sec: Number(document.getElementById("ex-rest").value || 90),
         demo_media_url: document.getElementById("ex-demo-url").value.trim(),
+        focus_points: document.getElementById("ex-focus-points").value.trim(),
         equipment_required: checkedEq,
       };
       const res = await fetch("./api/exercises", {
@@ -7151,6 +7254,7 @@ def ui() -> HTMLResponse:
       if (res.ok) {
         document.getElementById("ex-name").value = "";
         document.getElementById("ex-demo-url").value = "";
+        document.getElementById("ex-focus-points").value = "";
         document.querySelectorAll("#ex-eq-checkboxes input:checked, #ex-sec-muscles input:checked").forEach(c => { c.checked = false; });
         await loadEquipmentAndLibrary();
       }
@@ -7178,6 +7282,59 @@ def ui() -> HTMLResponse:
           : "No supported media files (.gif, .mp4, .webm, .mov, .png, .jpg) found at that path.";
       } else {
         msg.textContent = data.detail || "Failed to download from GitHub.";
+      }
+    }
+
+    async function autoAssignMediaFromGitHub() {
+      const msg = document.getElementById("gh-media-msg");
+      const repo_url = document.getElementById("gh-media-repo").value.trim();
+      const branch = document.getElementById("gh-media-branch").value.trim() || "main";
+      const media_path = document.getElementById("gh-media-path").value.trim();
+      if (!repo_url) {
+        msg.textContent = "Enter a GitHub repository URL first.";
+        return;
+      }
+      msg.textContent = "Downloading and auto-assigning demo media...";
+      const res = await fetch("./api/media/auto-assign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url, branch, media_path }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.textContent = `Downloaded ${data.downloaded_count} file(s) and assigned ${data.assigned_count} exercise demo(s).`;
+        await loadEquipmentAndLibrary();
+      } else {
+        msg.textContent = data.detail || "Failed to auto-assign media.";
+      }
+    }
+
+    async function uploadReplacementMedia(exId) {
+      const fileInp = document.getElementById(`demo-file-input-${exId}`);
+      if (!fileInp || !fileInp.files || !fileInp.files.length) return;
+      const formData = new FormData();
+      formData.append("file", fileInp.files[0]);
+      const res = await fetch(`./api/exercises/${exId}/upload-media`, {
+        method: "POST",
+        body: formData,
+      });
+      if (res.ok) {
+        fileInp.value = "";
+        await loadEquipmentAndLibrary();
+      }
+    }
+
+    async function saveExerciseFocus(exId) {
+      const inp = document.getElementById(`focus-input-${exId}`);
+      if (!inp) return;
+      const focus_points = inp.value.trim();
+      const res = await fetch(`./api/exercises/${exId}/focus`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ focus_points }),
+      });
+      if (res.ok) {
+        await loadEquipmentAndLibrary();
       }
     }
 
@@ -7319,11 +7476,6 @@ def ui() -> HTMLResponse:
       savedTemplates = await res.json();
       populateScheduleTemplateSelect();
 
-      const liveSel = document.getElementById("live-plan-select");
-      liveSel.innerHTML = savedTemplates.length
-        ? savedTemplates.map(t => `<option value="${t.id}">${t.name} (${t.split_tag})</option>`).join("")
-        : `<option value="">No saved plans yet</option>`;
-
       const listEl = document.getElementById("templates-list");
       if (!savedTemplates.length) {
         listEl.innerHTML = `<div class="muted">No saved workout plans yet.</div>`;
@@ -7389,6 +7541,8 @@ def ui() -> HTMLResponse:
           exercise_name: ex.exercise_name,
           muscle_group: ex.muscle_group || "",
           secondary_muscles: ex.secondary_muscles || [],
+          focus_points: ex.focus_points || "",
+          demo_media_url: ex.demo_media_url || "",
           superset_group: ex.superset_group || "",
           uses_plates: Boolean(ex.uses_plates),
           bar_weight: Number(ex.bar_weight || 20),
@@ -7410,18 +7564,13 @@ def ui() -> HTMLResponse:
     }
 
     function loadSelectedPlanIntoLive() {
-      const id = Number(document.getElementById("live-plan-select").value);
       if (id) startLiveFromTemplate(id);
     }
 
     function addAdHocExerciseToLive() {
-      const id = Number(document.getElementById("live-add-ex-select").value);
       const ex = exerciseLibrary.find(e => e.id === id);
       if (!ex) return;
       const wasEmpty = liveBlocks.length === 0;
-      const setsCount = Number(document.getElementById("live-add-sets").value || 3);
-      const reps = Number(document.getElementById("live-add-reps").value || 10);
-      const weight = Number(document.getElementById("live-add-weight").value || 0);
       const sets = [];
       for (let i = 1; i <= setsCount; i++) {
         sets.push({
@@ -7517,52 +7666,132 @@ def ui() -> HTMLResponse:
       renderLiveBodyMap();
     }
 
+    function advanceLiveExercise(step = 1) {
+      if (!liveBlocks.length) return;
+      const nextIdx = liveFocusedBlockIdx + step;
+      if (nextIdx >= 0 && nextIdx < liveBlocks.length) {
+        liveFocusedBlockIdx = nextIdx;
+        renderLiveBlocks();
+      }
+    }
+
+    function completeCurrentLiveSet(bIdx) {
+      const blk = liveBlocks[bIdx];
+      if (!blk) return;
+      const sIdx = blk.sets.findIndex(s => !s.completed);
+      const targetIdx = sIdx !== -1 ? sIdx : blk.sets.length - 1;
+      if (targetIdx < 0) return;
+      toggleLiveSetComplete(bIdx, targetIdx, true);
+    }
+
     function renderLiveBlocks() {
       const container = document.getElementById("live-exercises-container");
       if (!liveBlocks.length) {
-        container.innerHTML = `<div class="card" style="margin-bottom: 16px;"><div class="muted">Load a saved plan above or quick-add an exercise to begin.</div></div>`;
+        container.innerHTML = `
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="muted">No active workout plan launched. Launch a saved plan from the Builder or Calendar tab to begin live tracking.</div>
+            <button type="button" class="small secondary" style="margin-top: 10px;" onclick="switchTab('builder')">Go to Builder</button>
+          </div>
+        `;
         return;
       }
-      container.innerHTML = liveBlocks.map((blk, bIdx) => {
-        const isFocused = bIdx === liveFocusedBlockIdx;
-        const nextSet = blk.sets.find(s => !s.completed) || blk.sets[blk.sets.length - 1];
-        const activeWeight = nextSet ? Number(nextSet.actual_weight || 0) : 0;
-        const plateInfo = blk.uses_plates ? calcPlatesClient(activeWeight, blk.bar_weight) : null;
 
-        const rowsHtml = blk.sets.map((s, sIdx) => `
-          <tr style="${s.completed ? "opacity: 0.6;" : ""}">
-            <td>${s.set_number} <span class="muted">(${s.set_type})</span></td>
-            <td class="muted">${s.target_reps} × ${s.target_weight}</td>
-            <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_weight', this.value)" /></td>
-            <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_reps', this.value)" /></td>
-            <td><input type="checkbox" style="width: 19px; height: 19px;" ${s.completed ? "checked" : ""} onchange="toggleLiveSetComplete(${bIdx}, ${sIdx}, this.checked)" /></td>
-          </tr>
-        `).join("");
+      if (liveFocusedBlockIdx < 0 || liveFocusedBlockIdx >= liveBlocks.length) {
+        liveFocusedBlockIdx = 0;
+      }
 
-        return `
-          <div class="card" onclick="focusLiveBlock(${bIdx})" style="margin-bottom: 14px; cursor: pointer; ${isFocused ? "border-color: var(--accent);" : ""}">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+      const bIdx = liveFocusedBlockIdx;
+      const blk = liveBlocks[bIdx];
+      const libEx = exerciseLibrary.find(e => e.name.toLowerCase() === blk.exercise_name.toLowerCase());
+      const cSlug = (activeUser.selected_coach || "ryu").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      const exSlug = (blk.exercise_name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      const computedCoachUrl = exSlug ? `./media/${exSlug}_${cSlug}.gif` : "";
+      const mUrl = (libEx?.coach_demo_url || blk.demo_media_url || libEx?.demo_media_url || computedCoachUrl || "").trim();
+      const isVid = mUrl.toLowerCase().endsWith(".mp4") || mUrl.toLowerCase().endsWith(".webm") || mUrl.toLowerCase().endsWith(".mov");
+
+      const activeSetIdx = blk.sets.findIndex(s => !s.completed);
+      const curSet = activeSetIdx !== -1 ? blk.sets[activeSetIdx] : blk.sets[blk.sets.length - 1];
+      const activeWeight = curSet ? Number(curSet.actual_weight || 0) : 0;
+      const activeReps = curSet ? Number(curSet.actual_reps ?? curSet.target_reps ?? 1) : 1;
+      const plateInfo = blk.uses_plates ? calcPlatesClient(activeWeight, blk.bar_weight) : null;
+      const focusText = (blk.focus_points || libEx?.focus_points || "").trim();
+
+      const mediaHtml = mUrl
+        ? (isVid
+            ? `<video src="${mUrl}" autoplay loop muted playsinline></video>`
+            : `<img src="${mUrl}" alt="${blk.exercise_name} form demo" onerror="this.style.display='none'" />`)
+        : `<div class="muted">No demo media linked for ${blk.exercise_name}</div>`;
+
+      const rowsHtml = blk.sets.map((s, sIdx) => `
+        <tr style="${s.completed ? "opacity: 0.6;" : ""}">
+          <td>${s.set_number} <span class="muted">(${s.set_type})</span></td>
+          <td class="muted">${s.target_reps} × ${s.target_weight}</td>
+          <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_weight', this.value)" /></td>
+          <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_reps', this.value)" /></td>
+          <td><input type="checkbox" style="width: 19px; height: 19px;" ${s.completed ? "checked" : ""} onchange="toggleLiveSetComplete(${bIdx}, ${sIdx}, this.checked)" /></td>
+        </tr>
+      `).join("");
+
+      const nextBlk = bIdx + 1 < liveBlocks.length ? liveBlocks[bIdx + 1] : null;
+      const nextUpHtml = nextBlk
+        ? `
+          <div class="card" style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <div>
+                <div class="muted" style="font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em;">Next Up (${bIdx + 2} of ${liveBlocks.length})</div>
+                <h3 style="margin: 2px 0 0;">${nextBlk.exercise_name} ${nextBlk.superset_group ? `<span class="badge">${nextBlk.superset_group}</span>` : ""}</h3>
+                <div class="muted">${nextBlk.sets.length} sets • Target ${nextBlk.sets[0]?.target_reps ?? 10} reps @ ${nextBlk.sets[0]?.target_weight ?? 0}</div>
+              </div>
+              <button type="button" class="small secondary" onclick="advanceLiveExercise(1)">Jump to Next</button>
+            </div>
+          </div>
+        `
+        : `
+          <div class="card" style="margin-bottom: 16px;">
+            <div class="muted">Final exercise in launched plan — finish and save below when ready.</div>
+          </div>
+        `;
+
+      container.innerHTML = `
+        <div class="live-split">
+          <div class="live-media-pane">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <span class="badge">Exercise ${bIdx + 1} of ${liveBlocks.length}</span>
+              <span class="muted">${blk.muscle_group || ""}</span>
+            </div>
+            <div class="live-media-frame">${mediaHtml}</div>
+          </div>
+
+          <div class="live-details-pane">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;">
               <div>
                 <h2 style="margin-bottom: 2px;">${blk.exercise_name} ${blk.superset_group ? `<span class="badge">${blk.superset_group}</span>` : ""}</h2>
                 <div class="muted">Equipment: ${(blk.equipment_required || []).join(", ") || "None"}</div>
               </div>
-              <button type="button" class="small secondary" onclick="event.stopPropagation(); addSetToLiveBlock(${bIdx})">+ Set</button>
+              <div style="display: flex; gap: 6px;">
+                <button type="button" class="small secondary" onclick="addSetToLiveBlock(${bIdx})">+ Set</button>
+                <button type="button" class="small" onclick="advanceLiveExercise(1)">Next Exercise ›</button>
+              </div>
             </div>
-            ${plateInfo ? `<div style="margin-top: 6px;"><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span></div>` : ""}
-            ${(() => {
-              const libEx = exerciseLibrary.find(e => e.name.toLowerCase() === blk.exercise_name.toLowerCase());
-              const cSlug = (activeUser.selected_coach || "ryu").toLowerCase().replace(/[^a-z0-9]+/g, "_");
-              const exSlug = (blk.exercise_name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-              const computedCoachUrl = exSlug ? `./media/${exSlug}_${cSlug}.gif` : "";
-              const mUrl = (libEx?.coach_demo_url || blk.demo_media_url || libEx?.demo_media_url || computedCoachUrl || "").trim();
-              if (!mUrl) return "";
-              const isVid = mUrl.toLowerCase().endsWith(".mp4") || mUrl.toLowerCase().endsWith(".webm") || mUrl.toLowerCase().endsWith(".mov");
-              if (isVid) {
-                return `<div style="margin-top: 8px;"><video src="${mUrl}" autoplay loop muted playsinline style="width: 100%; max-width: 260px; border-radius: 8px; border: 1px solid var(--border);"></video></div>`;
-              }
-              return `<div style="margin-top: 8px;"><img src="${mUrl}" alt="${blk.exercise_name} form demo" style="width: 100%; max-width: 260px; border-radius: 8px; border: 1px solid var(--border);" onerror="this.style.display=\'none\'" /></div>`;
-            })()}
-            <table class="set-table" onclick="event.stopPropagation()">
+
+            <div class="rep-hero-row">
+              <div>
+                <div class="muted">Current Rep (Set ${curSet ? curSet.set_number : 1}/${blk.sets.length})</div>
+                <div class="rep-hero-val">${activeReps} <span style="font-size: 1rem; font-weight: 600; color: var(--muted);">reps @ ${activeWeight}</span></div>
+              </div>
+              <button type="button" class="small" style="padding: 10px 16px; font-size: 0.92rem;" onclick="completeCurrentLiveSet(${bIdx})">Complete</button>
+            </div>
+
+            ${focusText ? `
+              <div style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px;">
+                <div class="muted" style="font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;">Focus Points</div>
+                <div style="margin-top: 4px; font-size: 0.88rem; line-height: 1.4;">${focusText}</div>
+              </div>
+            ` : ""}
+
+            ${plateInfo ? `<div style="margin-bottom: 8px;"><span class="badge ${plateInfo.achievable ? "ok" : "warn"}">${plateInfo.text}</span></div>` : ""}
+
+            <table class="set-table">
               <thead>
                 <tr>
                   <th>Set</th>
@@ -7575,8 +7804,9 @@ def ui() -> HTMLResponse:
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
-        `;
-      }).join("");
+        </div>
+        ${nextUpHtml}
+      `;
     }
 
     function updateTimerDisplay() {
