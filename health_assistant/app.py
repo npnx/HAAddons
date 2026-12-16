@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import base64
 import json
 import os
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from fastapi import FastAPI, HTTPException, Header, UploadFile, File
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
@@ -1095,6 +1096,11 @@ class MediaSyncRequest(BaseModel):
 
 class ExerciseMediaUpdate(BaseModel):
     demo_media_url: str = Field(default="", max_length=600)
+
+
+class ExerciseMediaUploadPayload(BaseModel):
+    filename: str = Field(default="demo.gif", max_length=200)
+    content_base64: str = Field(..., min_length=1)
 
 
 class ExerciseFocusUpdate(BaseModel):
@@ -2626,13 +2632,17 @@ def update_exercise_focus(ex_id: int, payload: ExerciseFocusUpdate) -> dict[str,
 
 
 @app.post("/api/exercises/{ex_id}/upload-media")
-async def upload_exercise_media(ex_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
-    raw_name = os.path.basename(file.filename or "demo.gif")
+def upload_exercise_media(ex_id: int, payload: ExerciseMediaUploadPayload) -> dict[str, Any]:
+    raw_name = os.path.basename(payload.filename or "demo.gif")
     ext = Path(raw_name).suffix.lower()
     allowed_exts = {".gif", ".mp4", ".webm", ".mov", ".jpg", ".jpeg", ".png", ".webp"}
     if ext not in allowed_exts:
         raise HTTPException(status_code=400, detail=f"Unsupported media file type '{ext}'.")
-    content = await file.read()
+    b64_data = payload.content_base64.split(",", 1)[-1].strip()
+    try:
+        content = base64.b64decode(b64_data, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 media payload.") from exc
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     safe_stem = re.sub(r"[^a-z0-9_]+", "_", Path(raw_name).stem.lower()).strip("_") or f"exercise_{ex_id}"
@@ -7312,11 +7322,18 @@ def ui() -> HTMLResponse:
     async function uploadReplacementMedia(exId) {
       const fileInp = document.getElementById(`demo-file-input-${exId}`);
       if (!fileInp || !fileInp.files || !fileInp.files.length) return;
-      const formData = new FormData();
-      formData.append("file", fileInp.files[0]);
+      const f = fileInp.files[0];
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      const content_base64 = btoa(bin);
       const res = await fetch(`./api/exercises/${exId}/upload-media`, {
         method: "POST",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: f.name, content_base64 }),
       });
       if (res.ok) {
         fileInp.value = "";
