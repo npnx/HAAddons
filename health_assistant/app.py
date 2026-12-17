@@ -544,21 +544,21 @@ def init_db() -> None:
         ex_count = conn.execute("SELECT COUNT(*) AS c FROM exercise_library").fetchone()["c"]
         if ex_count == 0:
             starter_ex = [
-                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, "", "Retract shoulder blades, plant feet firmly, lower bar with control to mid-chest, press up without flaring elbows excessively."),
-                ("Incline Dumbbell Press", "Upper Chest", json.dumps(["Front Delts", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, "", "Set bench to 30-45 degrees, tuck elbows slightly, press up and slightly inward while keeping upper back pinned."),
-                ("Barbell Back Squat", "Quads", json.dumps(["Glutes", "Hamstrings", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, "", "Brace core, keep chest proud and spine neutral, sit hips back and down below parallel, track knees over toes."),
-                ("Romanian Deadlift", "Hamstrings", json.dumps(["Glutes", "Lower Back", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 120, "", "Soft knee bend, push hips straight back with neutral spine, keep bar close to legs until hamstring stretch, drive hips through."),
-                ("Barbell Bent-Over Row", "Lats", json.dumps(["Upper Back", "Biceps", "Rear Delts", "Lower Back"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, "", "Hinge torso to ~45 degrees with braced core and flat back, row bar toward lower ribs/upper abs, squeeze lats and mid-back."),
-                ("Barbell Shrugs", "Traps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 75, "", "Stand tall with braced core, elevate shoulders straight up toward ears without rolling, pause briefly at top."),
-                ("Overhead Barbell Press", "Front Delts", json.dumps(["Side Delts", "Triceps", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, "", "Squeeze glutes and abs, press bar overhead while moving head slightly back then through at lockout."),
-                ("Dumbbell Lateral Raises", "Side Delts", json.dumps(["Traps"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Slight elbow bend, lead with elbows up to shoulder height, control lowering without swinging torso."),
-                ("Pull-Ups", "Lats", json.dumps(["Upper Back", "Biceps", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, "", "Depress and engage lats from dead hang, pull chest toward bar without excessive kipping, lower under control."),
-                ("Barbell Bicep Curls", "Biceps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 60, "", "Keep elbows pinned beside torso, curl smoothly without momentum, squeeze biceps at top and lower slowly."),
-                ("Close-Grip Bench Press", "Triceps", json.dumps(["Chest", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench"]), 1, 20.0, 90, "", "Hands shoulder-width or slightly narrower, keep elbows tucked closer to ribs, lock out triceps cleanly."),
-                ("Hanging Leg Raises", "Abs", json.dumps(["Obliques", "Hip Flexors", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, "", "Dead hang with quiet shoulders, curl pelvis up to raise legs without swinging, lower slowly."),
-                ("Russian Twists", "Obliques", json.dumps(["Abs"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Brace abs, rotate ribcage smoothly side to side rather than just moving arms."),
-                ("Standing Calf Raises", "Calves", json.dumps([]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "Full stretch at bottom, drive through balls of feet to high peak contraction, pause at top."),
-                ("Rowing Ergometer Intervals", "Upper Back", json.dumps(["Lats", "Quads", "Hamstrings", "Abs", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, "", "Drive with legs first, slight lean back at finish, pull handle to lower ribs, reverse sequence smoothly on recovery."),
+                ("Barbell Bench Press", "Chest", json.dumps(["Triceps", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench", "Power Rack"]), 1, 20.0, 120, "", "1. Retract and depress shoulder blades into the bench; plant feet firmly.\n2. Lower the bar with control to mid-chest while keeping wrists stacked over elbows.\n3. Press up smoothly without excessive elbow flare and lock out evenly."),
+                ("Incline Dumbbell Press", "Upper Chest", json.dumps(["Front Delts", "Triceps"]), json.dumps(["Dumbbells", "Adjustable Bench"]), 0, 0.0, 90, "", "1. Set bench to 30-45 degrees and keep upper back and glutes anchored.\n2. Tuck elbows slightly (about 45 degrees) as dumbbells descend toward upper chest.\n3. Press up and slightly inward without clanking weights at the top."),
+                ("Barbell Back Squat", "Quads", json.dumps(["Glutes", "Hamstrings", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 150, "", "1. Brace core and create upper-back tension under the bar.\n2. Hinge hips back and bend knees together, tracking knees over toes.\n3. Hit target depth with a neutral spine and drive upward through mid-foot."),
+                ("Romanian Deadlift", "Hamstrings", json.dumps(["Glutes", "Lower Back", "Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 120, "", "1. Keep a soft bend in the knees and brace core with a neutral spine.\n2. Push hips straight back while sliding the bar close to thighs until hamstring stretch.\n3. Drive hips forward to stand tall without hyperextending the lower back."),
+                ("Barbell Bent-Over Row", "Lats", json.dumps(["Upper Back", "Biceps", "Rear Delts", "Lower Back"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 90, "", "1. Hinge torso to ~45 degrees with a flat, braced spine and steady stance.\n2. Pull the barbell toward lower ribs/upper abs leading with elbows.\n3. Squeeze shoulder blades and lats at the top, then lower under control."),
+                ("Barbell Shrugs", "Traps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 75, "", "1. Stand tall with core braced and arms hanging straight down.\n2. Elevate shoulders straight up toward the ears without rolling forward/back.\n3. Pause briefly at peak contraction and lower smoothly."),
+                ("Overhead Barbell Press", "Front Delts", json.dumps(["Side Delts", "Triceps", "Abs"]), json.dumps(["Olympic Barbell", "Power Rack"]), 1, 20.0, 120, "", "1. Brace abs and squeeze glutes so ribcage stays stacked over pelvis.\n2. Press the bar straight up, moving head slightly back then through as bar clears.\n3. Reach full overhead lockout and lower under control to collarbone."),
+                ("Dumbbell Lateral Raises", "Side Delts", json.dumps(["Traps"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "1. Maintain a slight, fixed bend in the elbows and gentle torso lean.\n2. Raise dumbbells out to the sides up to shoulder height leading with elbows.\n3. Lower slowly without swinging or shrugging traps early."),
+                ("Pull-Ups", "Lats", json.dumps(["Upper Back", "Biceps", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 90, "", "1. Start from a controlled hang with shoulders engaged and core braced.\n2. Pull chest toward the bar by driving elbows down and back.\n3. Lower all the way down under control before starting the next rep."),
+                ("Barbell Bicep Curls", "Biceps", json.dumps(["Forearms"]), json.dumps(["Olympic Barbell"]), 1, 20.0, 60, "", "1. Pin upper arms and elbows lightly against your sides.\n2. Curl the bar up by flexing biceps without swinging hips or torso.\n3. Squeeze at the top and lower slowly to near full extension."),
+                ("Close-Grip Bench Press", "Triceps", json.dumps(["Chest", "Front Delts"]), json.dumps(["Olympic Barbell", "Adjustable Bench"]), 1, 20.0, 90, "", "1. Grip slightly narrower than shoulder-width with forearms vertical at bottom.\n2. Lower bar to lower chest/sternum keeping elbows tucked closer to ribs.\n3. Press up and lock out triceps cleanly without flaring elbows out."),
+                ("Hanging Leg Raises", "Abs", json.dumps(["Obliques", "Hip Flexors", "Forearms"]), json.dumps(["Pull-Up Bar"]), 0, 0.0, 60, "", "1. Hang with active shoulders and still torso\u2014avoid swinging momentum.\n2. Curl pelvis upward to raise legs/knees using lower abs.\n3. Lower legs slowly back to starting position."),
+                ("Russian Twists", "Obliques", json.dumps(["Abs"]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "1. Sit with torso slightly reclined, chest lifted, and core braced.\n2. Rotate ribcage and shoulders smoothly from side to side.\n3. Keep movement controlled rather than whipping arms back and forth."),
+                ("Standing Calf Raises", "Calves", json.dumps([]), json.dumps(["Dumbbells"]), 0, 0.0, 60, "", "1. Stand tall with weight evenly distributed across balls of feet.\n2. Lower heels for a full calf stretch at the bottom.\n3. Press up onto toes to a strong peak contraction and lower slowly."),
+                ("Rowing Ergometer Intervals", "Upper Back", json.dumps(["Lats", "Quads", "Hamstrings", "Abs", "Biceps"]), json.dumps(["Rowing Machine"]), 0, 0.0, 60, "", "1. Sequence stroke: legs drive first, then gentle core/hip swing, then arm pull.\n2. Pull handle smoothly to lower ribs without over-leaning backward.\n3. Return hands past knees first before bending knees on the recovery."),
             ]
             conn.executemany(
                 """
@@ -568,6 +568,36 @@ def init_db() -> None:
                 """,
                 starter_ex,
             )
+
+
+        default_focus_lookup = {
+            "barbell bench press": "1. Retract and depress shoulder blades into the bench; plant feet firmly.\n2. Lower the bar with control to mid-chest while keeping wrists stacked over elbows.\n3. Press up smoothly without excessive elbow flare and lock out evenly.",
+            "incline dumbbell press": "1. Set bench to 30-45 degrees and keep upper back and glutes anchored.\n2. Tuck elbows slightly (about 45 degrees) as dumbbells descend toward upper chest.\n3. Press up and slightly inward without clanking weights at the top.",
+            "barbell back squat": "1. Brace core and create upper-back tension under the bar.\n2. Hinge hips back and bend knees together, tracking knees over toes.\n3. Hit target depth with a neutral spine and drive upward through mid-foot.",
+            "romanian deadlift": "1. Keep a soft bend in the knees and brace core with a neutral spine.\n2. Push hips straight back while sliding the bar close to thighs until hamstring stretch.\n3. Drive hips forward to stand tall without hyperextending the lower back.",
+            "barbell bent-over row": "1. Hinge torso to ~45 degrees with a flat, braced spine and steady stance.\n2. Pull the barbell toward lower ribs/upper abs leading with elbows.\n3. Squeeze shoulder blades and lats at the top, then lower under control.",
+            "barbell shrugs": "1. Stand tall with core braced and arms hanging straight down.\n2. Elevate shoulders straight up toward the ears without rolling forward/back.\n3. Pause briefly at peak contraction and lower smoothly.",
+            "overhead barbell press": "1. Brace abs and squeeze glutes so ribcage stays stacked over pelvis.\n2. Press the bar straight up, moving head slightly back then through as bar clears.\n3. Reach full overhead lockout and lower under control to collarbone.",
+            "dumbbell lateral raises": "1. Maintain a slight, fixed bend in the elbows and gentle torso lean.\n2. Raise dumbbells out to the sides up to shoulder height leading with elbows.\n3. Lower slowly without swinging or shrugging traps early.",
+            "pull-ups": "1. Start from a controlled hang with shoulders engaged and core braced.\n2. Pull chest toward the bar by driving elbows down and back.\n3. Lower all the way down under control before starting the next rep.",
+            "barbell bicep curls": "1. Pin upper arms and elbows lightly against your sides.\n2. Curl the bar up by flexing biceps without swinging hips or torso.\n3. Squeeze at the top and lower slowly to near full extension.",
+            "close-grip bench press": "1. Grip slightly narrower than shoulder-width with forearms vertical at bottom.\n2. Lower bar to lower chest/sternum keeping elbows tucked closer to ribs.\n3. Press up and lock out triceps cleanly without flaring elbows out.",
+            "hanging leg raises": "1. Hang with active shoulders and still torso\u2014avoid swinging momentum.\n2. Curl pelvis upward to raise legs/knees using lower abs.\n3. Lower legs slowly back to starting position.",
+            "russian twists": "1. Sit with torso slightly reclined, chest lifted, and core braced.\n2. Rotate ribcage and shoulders smoothly from side to side.\n3. Keep movement controlled rather than whipping arms back and forth.",
+            "standing calf raises": "1. Stand tall with weight evenly distributed across balls of feet.\n2. Lower heels for a full calf stretch at the bottom.\n3. Press up onto toes to a strong peak contraction and lower slowly.",
+            "rowing ergometer intervals": "1. Sequence stroke: legs drive first, then gentle core/hip swing, then arm pull.\n2. Pull handle smoothly to lower ribs without over-leaning backward.\n3. Return hands past knees first before bending knees on the recovery.",
+        }
+        for ex_r in conn.execute("SELECT id, name, muscle_group, focus_points FROM exercise_library").fetchall():
+            if not (ex_r["focus_points"] or "").strip():
+                fp_val = default_focus_lookup.get((ex_r["name"] or "").strip().lower())
+                if not fp_val:
+                    mg = (ex_r["muscle_group"] or "target muscles").strip()
+                    fp_val = (
+                        f"1. Set up with a braced core, neutral spine, and controlled stance.\n"
+                        f"2. Focus on {mg} throughout the concentric and eccentric phases.\n"
+                        f"3. Maintain steady breathing and smooth tempo without momentum."
+                    )
+                conn.execute("UPDATE exercise_library SET focus_points = ? WHERE id = ?", (fp_val, ex_r["id"]))
 
         conn.commit()
 
@@ -1116,6 +1146,19 @@ class ExerciseCreate(BaseModel):
     bar_weight: float = Field(default=0.0, ge=0)
     default_rest_sec: int = Field(default=90, ge=0, le=900)
     demo_media_url: str = Field(default="", max_length=500)
+    focus_points: str = Field(default="", max_length=1000)
+    notes: str = Field(default="", max_length=300)
+
+
+class ExerciseUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    muscle_group: str = Field(default="Full Body", max_length=50)
+    secondary_muscles: list[str] = Field(default_factory=list)
+    equipment_required: list[str] = Field(default_factory=list)
+    uses_plates: bool = False
+    bar_weight: float = Field(default=0.0, ge=0)
+    default_rest_sec: int = Field(default=90, ge=0, le=900)
+    demo_media_url: str = Field(default="", max_length=600)
     focus_points: str = Field(default="", max_length=1000)
     notes: str = Field(default="", max_length=300)
 
@@ -2591,6 +2634,42 @@ def create_exercise(payload: ExerciseCreate) -> dict[str, Any]:
             return {"id": cur.lastrowid, "name": payload.name.strip()}
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Exercise already exists in library.") from exc
+
+
+@app.put("/api/exercises/{ex_id}")
+def update_exercise(ex_id: int, payload: ExerciseUpdate) -> dict[str, Any]:
+    eq_list = [e.strip() for e in payload.equipment_required if e.strip()]
+    sec_list = [m.strip() for m in payload.secondary_muscles if m.strip()]
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                UPDATE exercise_library
+                SET name = ?, muscle_group = ?, secondary_muscles = ?, equipment_required = ?,
+                    uses_plates = ?, bar_weight = ?, default_rest_sec = ?,
+                    demo_media_url = ?, focus_points = ?, notes = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.name.strip(),
+                    payload.muscle_group.strip() or "Full Body",
+                    json.dumps(sec_list),
+                    json.dumps(eq_list),
+                    1 if payload.uses_plates else 0,
+                    float(payload.bar_weight) if payload.uses_plates else 0.0,
+                    int(payload.default_rest_sec),
+                    payload.demo_media_url.strip(),
+                    payload.focus_points.strip(),
+                    payload.notes.strip(),
+                    ex_id,
+                ),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Exercise not found.")
+            return {"id": ex_id, "name": payload.name.strip()}
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Another exercise already uses that name.") from exc
 
 
 @app.delete("/api/exercises/{ex_id}")
@@ -6316,6 +6395,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deleteSleep(id) {
+      if (!window.confirm("Are you sure you want to delete this sleep entry?")) return;
       await fetch(`./api/sleep/${id}`, { method: "DELETE" });
       await loadSleep();
     }
@@ -6523,6 +6603,7 @@ def ui() -> HTMLResponse:
     }
 
     async function deleteOralb(id) {
+      if (!window.confirm("Are you sure you want to delete this brushing log?")) return;
       await fetch(`./api/oralb/${id}`, { method: "DELETE" });
       await loadOralb();
     }
@@ -6922,6 +7003,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deleteScheduledWorkout(id) {
+      if (!window.confirm("Are you sure you want to remove this scheduled workout?")) return;
       await fetch(`./api/calendar/${id}`, { method: "DELETE" });
       await loadCalendar();
     }
@@ -7128,22 +7210,52 @@ def ui() -> HTMLResponse:
               ${demoBadge}
               <br/>
               <span class="muted">Equipment: ${eqStr} • Rest: ${ex.default_rest_sec}s${lastStr}</span>
-              ${ex.focus_points ? `<div class="muted" style="margin-top: 4px; color: var(--text);"><strong>Focus:</strong> ${ex.focus_points}</div>` : ""}
+              ${ex.focus_points ? `<div class="muted" style="margin-top: 4px; color: var(--text); white-space: pre-line;"><strong>Focus Points:</strong><br/>${ex.focus_points}</div>` : ""}
               ${hasDemo ? `<div style="margin-top: 6px;"><img src="${ex.demo_media_url}" alt="${ex.name} demo" style="max-width: 180px; border-radius: 8px; border: 1px solid var(--border);" onerror="this.style.display=\'none\'" /></div>` : ""}
-              <div class="row-2" style="gap: 6px; margin-top: 6px;">
-                <input id="demo-url-input-${ex.id}" value="${(ex.demo_media_url || "").replace(/"/g, "&quot;")}" placeholder="Demo GIF / MP4 URL or ./media/..." style="margin-top: 0; padding: 5px 8px; font-size: 0.8rem;" />
-                <button type="button" class="small secondary" onclick="saveExerciseMedia(${ex.id})">Save Demo URL</button>
-              </div>
-              <div class="row-2" style="gap: 6px; margin-top: 6px;">
-                <input id="demo-file-input-${ex.id}" type="file" accept="video/mp4,video/webm,video/quicktime,image/gif,image/png,image/jpeg,image/webp" style="margin-top: 0; padding: 4px; font-size: 0.78rem;" />
-                <button type="button" class="small secondary" onclick="uploadReplacementMedia(${ex.id})">Upload Replacement</button>
-              </div>
-              <div class="row-2" style="gap: 6px; margin-top: 6px;">
-                <input id="focus-input-${ex.id}" value="${(ex.focus_points || "").replace(/"/g, "&quot;")}" placeholder="Focus points / cues..." style="margin-top: 0; padding: 5px 8px; font-size: 0.8rem;" />
-                <button type="button" class="small secondary" onclick="saveExerciseFocus(${ex.id})">Save Focus Points</button>
+              <div id="edit-ex-box-${ex.id}" style="display: none; margin-top: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px;">
+                <div class="row-2">
+                  <div>
+                    <label style="margin-top: 0;">Name</label>
+                    <input id="edit-ex-name-${ex.id}" value="${(ex.name || "").replace(/"/g, "&quot;")}" />
+                  </div>
+                  <div>
+                    <label style="margin-top: 0;">Primary Muscle</label>
+                    <input id="edit-ex-muscle-${ex.id}" value="${(ex.muscle_group || "").replace(/"/g, "&quot;")}" />
+                  </div>
+                </div>
+                <div class="row-3">
+                  <div>
+                    <label>Uses Plates</label>
+                    <select id="edit-ex-plates-${ex.id}">
+                      <option value="1" ${ex.uses_plates ? "selected" : ""}>Yes</option>
+                      <option value="0" ${!ex.uses_plates ? "selected" : ""}>No</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Bar Weight</label>
+                    <input id="edit-ex-bar-${ex.id}" type="number" step="0.5" value="${ex.bar_weight ?? 0}" />
+                  </div>
+                  <div>
+                    <label>Default Rest (s)</label>
+                    <input id="edit-ex-rest-${ex.id}" type="number" value="${ex.default_rest_sec ?? 90}" />
+                  </div>
+                </div>
+                <label>Demo GIF / Video URL</label>
+                <input id="edit-ex-demo-${ex.id}" value="${(ex.demo_media_url || "").replace(/"/g, "&quot;")}" placeholder="./media/... or https://..." />
+                <label>Upload Replacement Video / GIF</label>
+                <input id="edit-ex-file-${ex.id}" type="file" accept="video/mp4,video/webm,video/quicktime,image/gif,image/png,image/jpeg,image/webp" style="padding: 4px; font-size: 0.78rem;" />
+                <label>Focus Points</label>
+                <textarea id="edit-ex-focus-${ex.id}" rows="3">${ex.focus_points || ""}</textarea>
+                <div style="display: flex; gap: 6px; margin-top: 8px;">
+                  <button type="button" class="small" onclick="saveEditedExercise(${ex.id})">Save Changes</button>
+                  <button type="button" class="small secondary" onclick="toggleEditExercise(${ex.id}, false)">Cancel</button>
+                </div>
               </div>
             </div>
-            <button type="button" class="danger" onclick="deleteExercise(${ex.id})">Delete</button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="small secondary" onclick="toggleEditExercise(${ex.id})">Edit</button>
+              <button type="button" class="danger" onclick="deleteExercise(${ex.id})">Delete</button>
+            </div>
           </div>
         `;
       }).join("");
@@ -7212,6 +7324,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deleteEquipment(id) {
+      if (!window.confirm("Are you sure you want to remove this equipment item?")) return;
       await fetch(`./api/equipment/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
@@ -7237,6 +7350,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deletePlate(id) {
+      if (!window.confirm("Are you sure you want to remove this weight plate?")) return;
       await fetch(`./api/plates/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
       await loadTemplates();
@@ -7320,57 +7434,63 @@ def ui() -> HTMLResponse:
       }
     }
 
-    async function uploadReplacementMedia(exId) {
-      const fileInp = document.getElementById(`demo-file-input-${exId}`);
-      if (!fileInp || !fileInp.files || !fileInp.files.length) return;
-      const f = fileInp.files[0];
-      const buf = await f.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) {
-        bin += String.fromCharCode(bytes[i]);
-      }
-      const content_base64 = btoa(bin);
-      const res = await fetch(`./api/exercises/${exId}/upload-media`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: f.name, content_base64 }),
-      });
-      if (res.ok) {
-        fileInp.value = "";
-        await loadEquipmentAndLibrary();
-      }
+    function toggleEditExercise(exId, forceState = null) {
+      const box = document.getElementById(`edit-ex-box-${exId}`);
+      if (!box) return;
+      const show = forceState !== null ? forceState : (box.style.display === "none");
+      box.style.display = show ? "block" : "none";
     }
 
-    async function saveExerciseFocus(exId) {
-      const inp = document.getElementById(`focus-input-${exId}`);
-      if (!inp) return;
-      const focus_points = inp.value.trim();
-      const res = await fetch(`./api/exercises/${exId}/focus`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ focus_points }),
-      });
-      if (res.ok) {
-        await loadEquipmentAndLibrary();
+    async function saveEditedExercise(exId) {
+      const ex = exerciseLibrary.find(e => e.id === exId) || {};
+      let demoUrl = document.getElementById(`edit-ex-demo-${exId}`).value.trim();
+      const fileInp = document.getElementById(`edit-ex-file-${exId}`);
+      if (fileInp && fileInp.files && fileInp.files.length) {
+        const f = fileInp.files[0];
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) {
+          bin += String.fromCharCode(bytes[i]);
+        }
+        const content_base64 = btoa(bin);
+        const upRes = await fetch(`./api/exercises/${exId}/upload-media`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: f.name, content_base64 }),
+        });
+        if (upRes.ok) {
+          const upData = await upRes.json();
+          if (upData.demo_media_url) demoUrl = upData.demo_media_url;
+        }
       }
-    }
 
-    async function saveExerciseMedia(exId) {
-      const inp = document.getElementById(`demo-url-input-${exId}`);
-      if (!inp) return;
-      const demo_media_url = inp.value.trim();
-      const res = await fetch(`./api/exercises/${exId}/media`, {
+      const body = {
+        name: document.getElementById(`edit-ex-name-${exId}`).value.trim() || ex.name,
+        muscle_group: document.getElementById(`edit-ex-muscle-${exId}`).value.trim() || ex.muscle_group || "Full Body",
+        secondary_muscles: ex.secondary_muscles || [],
+        equipment_required: ex.equipment_required || [],
+        uses_plates: document.getElementById(`edit-ex-plates-${exId}`).value === "1",
+        bar_weight: Number(document.getElementById(`edit-ex-bar-${exId}`).value || 0),
+        default_rest_sec: Number(document.getElementById(`edit-ex-rest-${exId}`).value || 90),
+        demo_media_url: demoUrl,
+        focus_points: document.getElementById(`edit-ex-focus-${exId}`).value.trim(),
+        notes: ex.notes || "",
+      };
+
+      const res = await fetch(`./api/exercises/${exId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ demo_media_url }),
+        body: JSON.stringify(body),
       });
       if (res.ok) {
         await loadEquipmentAndLibrary();
+        await loadTemplates();
       }
     }
 
     async function deleteExercise(id) {
+      if (!window.confirm("Are you sure you want to delete this exercise from the library?")) return;
       await fetch(`./api/exercises/${id}`, { method: "DELETE" });
       await loadEquipmentAndLibrary();
     }
@@ -7531,6 +7651,7 @@ def ui() -> HTMLResponse:
     }
 
     async function deleteTemplate(tplId) {
+      if (!window.confirm("Are you sure you want to delete this workout plan?")) return;
       await fetch(`./api/templates/${tplId}`, { method: "DELETE" });
       await loadTemplates();
     }
@@ -7693,6 +7814,19 @@ def ui() -> HTMLResponse:
       }
     }
 
+    function adjustActiveSetValue(bIdx, field, delta) {
+      const blk = liveBlocks[bIdx];
+      if (!blk || !blk.sets.length) return;
+      const sIdx = blk.sets.findIndex(s => !s.completed);
+      const targetIdx = sIdx !== -1 ? sIdx : blk.sets.length - 1;
+      const curVal = Number(blk.sets[targetIdx][field] || 0);
+      const nextVal = field === "actual_reps"
+        ? Math.max(0, Math.round(curVal + delta))
+        : Math.max(0, Math.round((curVal + delta) * 100) / 100);
+      blk.sets[targetIdx][field] = nextVal;
+      renderLiveBlocks();
+    }
+
     function completeCurrentLiveSet(bIdx) {
       const blk = liveBlocks[bIdx];
       if (!blk) return;
@@ -7741,12 +7875,11 @@ def ui() -> HTMLResponse:
         : `<div class="muted">No demo media linked for ${blk.exercise_name}</div>`;
 
       const rowsHtml = blk.sets.map((s, sIdx) => `
-        <tr style="${s.completed ? "opacity: 0.6;" : ""}">
-          <td>${s.set_number} <span class="muted">(${s.set_type})</span></td>
+        <tr style="${s.completed ? "opacity: 0.65;" : ""}">
+          <td>${s.set_number} <span class="muted">(${s.set_type})</span>${s.completed ? ` <span class="badge ok">Completed</span>` : ""}</td>
           <td class="muted">${s.target_reps} × ${s.target_weight}</td>
-          <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_weight', this.value)" /></td>
-          <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, 'actual_reps', this.value)" /></td>
-          <td><input type="checkbox" style="width: 19px; height: 19px;" ${s.completed ? "checked" : ""} onchange="toggleLiveSetComplete(${bIdx}, ${sIdx}, this.checked)" /></td>
+          <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, \'actual_weight\', this.value)" /></td>
+          <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, \'actual_reps\', this.value)" /></td>
         </tr>
       `).join("");
 
@@ -7796,6 +7929,12 @@ def ui() -> HTMLResponse:
               <div>
                 <div class="muted">Current Rep (Set ${curSet ? curSet.set_number : 1}/${blk.sets.length})</div>
                 <div class="rep-hero-val">${activeReps} <span style="font-size: 1rem; font-weight: 600; color: var(--muted);">reps @ ${activeWeight}</span></div>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+                  <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_reps\', -1)">-1 Rep</button>
+                  <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_reps\', 1)">+1 Rep</button>
+                  <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_weight\', -2.5)">-2.5 Weight</button>
+                  <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_weight\', 2.5)">+2.5 Weight</button>
+                </div>
               </div>
               <button type="button" class="small" style="padding: 10px 16px; font-size: 0.92rem;" onclick="completeCurrentLiveSet(${bIdx})">Complete</button>
             </div>
@@ -7816,7 +7955,6 @@ def ui() -> HTMLResponse:
                   <th>Target</th>
                   <th>Weight</th>
                   <th>Reps</th>
-                  <th>Done</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -8049,6 +8187,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deleteCustomMetric(metricKey) {
+      if (!window.confirm("Are you sure you want to remove this custom metric?")) return;
       const res = await fetch(`./api/entities/${encodeURIComponent(metricKey)}`, {
         method: "DELETE",
       });
@@ -8349,6 +8488,7 @@ def ui() -> HTMLResponse:
     });
 
     async function deleteFood(id) {
+      if (!window.confirm("Are you sure you want to delete this food entry?")) return;
       const res = await fetch(`./api/food/${id}`, { method: "DELETE" });
       if (res.ok) {
         await loadFood();
@@ -8595,6 +8735,7 @@ def ui() -> HTMLResponse:
     }
 
     async function deleteFast(id) {
+      if (!window.confirm("Are you sure you want to delete this fasting session?")) return;
       await fetch(`./api/fasting/${id}`, { method: "DELETE" });
       await loadFasting();
     }
