@@ -4877,10 +4877,11 @@ def ui() -> HTMLResponse:
     .bp-cross { stroke: var(--muted); stroke-width: 0.8; opacity: 0.55; }
     .bp-dim { stroke: var(--accent); stroke-width: 0.8; opacity: 0.65; }
     .body-frame { fill: url(#bpBodyGrad); stroke: var(--body-stroke); stroke-width: 1.05; stroke-linejoin: round; stroke-linecap: round; }
-    .muscle-base { fill: url(#bpMuscleBaseGrad); stroke: var(--muscle-stroke); stroke-width: 0.75; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease, filter 0.22s ease; }
-    .muscle-secondary { fill: url(#bpMuscleSecGrad); stroke: rgba(249, 115, 22, 0.55); stroke-width: 0.8; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease; }
-    .muscle-workout { fill: url(#bpMuscleWorkGrad); stroke: rgba(249, 115, 22, 0.8); stroke-width: 0.85; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease; }
-    .muscle-primary { fill: url(#bpMusclePriGrad); stroke: #fed7aa; stroke-width: 0.9; stroke-linejoin: round; stroke-linecap: round; filter: url(#bpGlow); transition: fill 0.22s ease, filter 0.22s ease; }
+    .muscle-base { fill: transparent; stroke: transparent; transition: fill 0.22s ease, opacity 0.22s ease; }
+    .muscle-secondary { fill: #f97316; fill-opacity: 0.26; stroke: rgba(251, 146, 60, 0.65); stroke-width: 1.1; stroke-linejoin: round; stroke-linecap: round; mix-blend-mode: screen; transition: all 0.22s ease; }
+    .muscle-workout { fill: #f97316; fill-opacity: 0.44; stroke: #fdba74; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; mix-blend-mode: screen; transition: all 0.22s ease; }
+    .muscle-primary { fill: url(#bpMusclePriGrad); fill-opacity: 0.66; stroke: #ffedd5; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; filter: url(#bpGlow); mix-blend-mode: screen; transition: all 0.22s ease; }
+    .has-underlay .muscle-base { fill: transparent; stroke: transparent; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 
@@ -6949,9 +6950,9 @@ def ui() -> HTMLResponse:
       const hOff = isFemale ? 41.0 : 34.4;
 
       const underlayImg = underlayUrl
-        ? `<image href="${underlayUrl}" x="${cx - 125}" y="30" width="250" height="500" preserveAspectRatio="xMidYMid meet" opacity="0.92" />`
+        ? `<image href="${underlayUrl}" x="${cx - 135}" y="12" width="270" height="524" preserveAspectRatio="xMidYMid meet" opacity="1" />`
         : "";
-      const bodyOpacity = underlayUrl ? `fill-opacity="0.08" stroke-opacity="0.28"` : "";
+      const bodyOpacity = underlayUrl ? `fill-opacity="0.0" stroke-opacity="0.0"` : "";
 
       if (labelSide === "FRONT") {
         return `
@@ -7040,11 +7041,15 @@ def ui() -> HTMLResponse:
     }
 
     function buildAnatomicalSvg(gender, primarySet, workoutSet, secondarySet) {
+      const fUnderlay = (bodyMapAssets && bodyMapAssets.gender === gender) ? (bodyMapAssets.custom_front || "") : "";
+      const bUnderlay = (bodyMapAssets && bodyMapAssets.gender === gender) ? (bodyMapAssets.custom_back || "") : "";
+      const hasAnyUnderlay = Boolean(fUnderlay || bUnderlay);
+
       const cls = (m) => {
         if (primarySet.has(m)) return "muscle-primary";
         if (workoutSet.has(m)) return "muscle-workout";
         if (secondarySet.has(m)) return "muscle-secondary";
-        return "muscle-base";
+        return hasAnyUnderlay ? "muscle-base" : "muscle-base-fallback";
       };
 
       const defs = `
@@ -7053,25 +7058,13 @@ def ui() -> HTMLResponse:
             <stop offset="0%" stop-color="var(--body-frame)" stop-opacity="0.98" />
             <stop offset="100%" stop-color="var(--surface-2)" stop-opacity="0.95" />
           </linearGradient>
-          <linearGradient id="bpMuscleBaseGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="var(--muscle-base)" stop-opacity="0.96" />
-            <stop offset="100%" stop-color="var(--muscle-base)" stop-opacity="0.72" />
-          </linearGradient>
-          <linearGradient id="bpMuscleSecGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#f97316" stop-opacity="0.46" />
-            <stop offset="100%" stop-color="#ea580c" stop-opacity="0.24" />
-          </linearGradient>
-          <linearGradient id="bpMuscleWorkGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#fb923c" stop-opacity="0.78" />
-            <stop offset="100%" stop-color="#ea580c" stop-opacity="0.54" />
-          </linearGradient>
           <linearGradient id="bpMusclePriGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#fdba74" />
-            <stop offset="35%" stop-color="#f97316" />
-            <stop offset="100%" stop-color="#c2410c" />
+            <stop offset="0%" stop-color="#fdba74" stop-opacity="0.9" />
+            <stop offset="45%" stop-color="#f97316" stop-opacity="0.82" />
+            <stop offset="100%" stop-color="#ea580c" stop-opacity="0.72" />
           </linearGradient>
-          <filter id="bpGlow" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3.2" result="blur" />
+          <filter id="bpGlow" x="-25%" y="-25%" width="150%" height="150%">
+            <feGaussianBlur stdDeviation="4.5" result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
@@ -7080,11 +7073,13 @@ def ui() -> HTMLResponse:
         </defs>
       `;
 
-      const fUnderlay = (bodyMapAssets && bodyMapAssets.gender === gender) ? (bodyMapAssets.custom_front || "") : "";
-      const bUnderlay = (bodyMapAssets && bodyMapAssets.gender === gender) ? (bodyMapAssets.custom_back || "") : "";
+      const extraFallbackStyle = !hasAnyUnderlay
+        ? `<style>.muscle-base-fallback { fill: rgba(148, 163, 184, 0.24); stroke: rgba(148, 163, 184, 0.45); stroke-width: 0.9; stroke-linejoin: round; stroke-linecap: round; }</style>`
+        : "";
 
       return `
-      <svg class="body-svg" viewBox="0 0 560 572" xmlns="http://www.w3.org/2000/svg">
+      ${extraFallbackStyle}
+      <svg class="body-svg ${hasAnyUnderlay ? "has-underlay" : ""}" viewBox="0 0 560 572" xmlns="http://www.w3.org/2000/svg">
         ${defs}
         ${buildBlueprintGrid(560, 572)}
         ${buildSingleFigure(140, gender, "FRONT", cls, fUnderlay)}
