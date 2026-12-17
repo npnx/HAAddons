@@ -3121,7 +3121,6 @@ def _exercise_coach_demo_path(exercise_name: str, coach_id: str) -> str:
     if not ex_slug:
         return ""
     base_stem = f"{ex_slug}_{clean_coach}"
-    # Check local MEDIA_DIR for matching file with common extensions
     try:
         for ext in (".gif", ".mp4", ".webm", ".mov", ".webp", ".png", ".jpg", ".jpeg"):
             if (MEDIA_DIR / f"{base_stem}{ext}").exists():
@@ -3133,6 +3132,38 @@ def _exercise_coach_demo_path(exercise_name: str, coach_id: str) -> str:
         pass
     return f"./media/{base_stem}.gif"
 
+
+@app.get("/api/body-map/assets")
+def list_body_map_assets(
+    x_remote_user_id: str | None = Header(default=None),
+    x_remote_user_name: str | None = Header(default=None),
+    x_remote_user_display_name: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = resolve_signed_in_user(x_remote_user_id, x_remote_user_name, x_remote_user_display_name)
+    gender = (user.get("gender") or "male").strip().lower()
+    if gender not in ("male", "female"):
+        gender = "male"
+    files: list[str] = []
+    try:
+        for p in sorted(MEDIA_DIR.iterdir()):
+            if p.is_file() and p.suffix.lower() in (".svg", ".png", ".jpg", ".jpeg", ".webp"):
+                files.append(f"./media/{p.name}")
+    except OSError:
+        pass
+    custom_front = ""
+    custom_back = ""
+    for f_url in files:
+        low = f_url.lower()
+        if f"body_{gender}_front" in low or f"bodymap_{gender}_front" in low:
+            custom_front = f_url
+        elif f"body_{gender}_back" in low or f"bodymap_{gender}_back" in low:
+            custom_back = f_url
+    return {
+        "gender": gender,
+        "custom_front": custom_front,
+        "custom_back": custom_back,
+        "media_files": files,
+    }
 
 def serialize_template(conn: sqlite3.Connection, tpl_row: sqlite3.Row) -> dict[str, Any]:
     tpl = dict(tpl_row)
@@ -4845,11 +4876,11 @@ def ui() -> HTMLResponse:
     .bp-grid-line { stroke: var(--grid-line); stroke-width: 0.7; }
     .bp-cross { stroke: var(--muted); stroke-width: 0.8; opacity: 0.55; }
     .bp-dim { stroke: var(--accent); stroke-width: 0.8; opacity: 0.65; }
-    .body-frame { fill: var(--body-frame); stroke: var(--body-stroke); stroke-width: 1.1; }
-    .muscle-base { fill: var(--muscle-base); stroke: var(--muscle-stroke); stroke-width: 0.9; transition: fill 0.2s ease; }
-    .muscle-secondary { fill: rgba(249, 115, 22, 0.36); stroke: var(--muscle-stroke); stroke-width: 0.9; }
-    .muscle-workout { fill: rgba(249, 115, 22, 0.64); stroke: var(--muscle-stroke); stroke-width: 0.9; }
-    .muscle-primary { fill: #f97316; stroke: var(--muscle-stroke); stroke-width: 1.0; }
+    .body-frame { fill: url(#bpBodyGrad); stroke: var(--body-stroke); stroke-width: 1.05; stroke-linejoin: round; stroke-linecap: round; }
+    .muscle-base { fill: url(#bpMuscleBaseGrad); stroke: var(--muscle-stroke); stroke-width: 0.75; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease, filter 0.22s ease; }
+    .muscle-secondary { fill: url(#bpMuscleSecGrad); stroke: rgba(249, 115, 22, 0.55); stroke-width: 0.8; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease; }
+    .muscle-workout { fill: url(#bpMuscleWorkGrad); stroke: rgba(249, 115, 22, 0.8); stroke-width: 0.85; stroke-linejoin: round; stroke-linecap: round; transition: fill 0.22s ease; }
+    .muscle-primary { fill: url(#bpMusclePriGrad); stroke: #fed7aa; stroke-width: 0.9; stroke-linejoin: round; stroke-linecap: round; filter: url(#bpGlow); transition: fill 0.22s ease, filter 0.22s ease; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 
@@ -6900,80 +6931,114 @@ def ui() -> HTMLResponse:
 
     function buildSingleFigure(cx, gender, labelSide, cls) {
       const isFemale = String(gender || "").toLowerCase() === "female";
-      const sOff = isFemale ? 17.5 : 22.5;
-      const wOff = isFemale ? 12.0 : 16.5;
-      const hOff = isFemale ? 21.0 : 17.5;
+      const sOff = isFemale ? 17.2 : 22.2;
+      const wOff = isFemale ? 11.4 : 16.0;
+      const hOff = isFemale ? 20.5 : 17.2;
 
       if (labelSide === "FRONT") {
         return `
-          <text x="${cx}" y="278" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="600" letter-spacing="0.08em">FRONT</text>
+          <text x="${cx}" y="279" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="700" letter-spacing="0.09em">FRONT</text>
           <line x1="${cx - hOff}" y1="268" x2="${cx + hOff}" y2="268" class="bp-dim" />
-          <path d="M${cx} 21 C${cx - 8} 21, ${cx - 11} 27, ${cx - 10} 36 C${cx - 9} 43, ${cx - 4} 47, ${cx} 47 C${cx + 4} 47, ${cx + 9} 43, ${cx + 10} 36 C${cx + 11} 27, ${cx + 8} 21, ${cx} 21 Z" class="body-frame" />
-          <path d="M${cx - 5.5} 46 L${cx + 5.5} 46 L${cx + 8} 56 L${cx - 8} 56 Z" class="body-frame" />
-          <path d="M${cx - 8} 56 C${cx - sOff} 57, ${cx - sOff - 6} 62, ${cx - sOff - 8} 75 L${cx - sOff - 14} 135 L${cx - sOff - 17} 145 L${cx - sOff - 11} 147 L${cx - sOff - 8} 136 L${cx - sOff - 2} 84 L${cx - wOff} 132 L${cx - hOff} 148 L${cx - hOff + 3} 202 L${cx - hOff + 2} 260 L${cx - hOff + 8} 260 L${cx - hOff + 10} 204 L${cx - 2} 154 L${cx + 2} 154 L${cx + hOff - 10} 204 L${cx + hOff - 8} 260 L${cx + hOff - 2} 260 L${cx + hOff - 3} 202 L${cx + hOff} 148 L${cx + wOff} 132 L${cx + sOff + 2} 84 L${cx + sOff + 8} 136 L${cx + sOff + 11} 147 L${cx + sOff + 17} 145 L${cx + sOff + 14} 135 L${cx + sOff + 8} 75 C${cx + sOff + 6} 62, ${cx + sOff} 57, ${cx + 8} 56 Z" class="body-frame" />
+          <!-- Sculpted Cranium & Neck -->
+          <path d="M${cx} 20 C${cx - 7.5} 20, ${cx - 10.5} 26.5, ${cx - 9.5} 35.5 C${cx - 8.5} 42.5, ${cx - 3.8} 46.8, ${cx} 46.8 C${cx + 3.8} 46.8, ${cx + 8.5} 42.5, ${cx + 9.5} 35.5 C${cx + 10.5} 26.5, ${cx + 7.5} 20, ${cx} 20 Z" class="body-frame" />
+          <path d="M${cx - 5.2} 45.5 C${cx - 5.5} 50, ${cx - 7.2} 53.5, ${cx - 9.5} 55.5 L${cx + 9.5} 55.5 C${cx + 7.2} 53.5, ${cx + 5.5} 50, ${cx + 5.2} 45.5 Z" class="body-frame" />
 
-          <path d="M${cx - 6} 50 L${cx + 6} 50 L${cx + 18} 58 L${cx + 9} 60 L${cx} 54 L${cx - 9} 60 L${cx - 18} 58 Z" class="${cls("traps")}" />
-          <path d="M${cx - sOff + 3} 57 C${cx - sOff - 4} 58, ${cx - sOff - 7} 65, ${cx - sOff - 4} 73 L${cx - sOff + 2} 72 C${cx - sOff + 3} 66, ${cx - sOff + 4} 61, ${cx - sOff + 3} 57 Z" class="${cls("side_delts")}" />
-          <path d="M${cx + sOff - 3} 57 C${cx + sOff + 4} 58, ${cx + sOff + 7} 65, ${cx + sOff + 4} 73 L${cx + sOff - 2} 72 C${cx + sOff - 3} 66, ${cx + sOff - 4} 61, ${cx + sOff - 3} 57 Z" class="${cls("side_delts")}" />
-          <path d="M${cx - sOff + 3} 57 C${cx - sOff + 8} 59, ${cx - sOff + 9} 66, ${cx - sOff + 4} 73 L${cx - sOff + 1} 70 Z" class="${cls("front_delts")}" />
-          <path d="M${cx + sOff - 3} 57 C${cx + sOff - 8} 59, ${cx + sOff - 9} 66, ${cx + sOff - 4} 73 L${cx + sOff - 1} 70 Z" class="${cls("front_delts")}" />
+          <!-- Sculpted Torso, Arms & Legs Silhouette -->
+          <path d="M${cx - 9.5} 55.5 C${cx - sOff - 1} 56.5, ${cx - sOff - 6.5} 61.5, ${cx - sOff - 8.2} 74.5 C${cx - sOff - 10.5} 94, ${cx - sOff - 12.2} 115, ${cx - sOff - 14.5} 135.5 L${cx - sOff - 17.5} 145.5 C${cx - sOff - 16} 148, ${cx - sOff - 12} 148, ${cx - sOff - 10.8} 145.5 L${cx - sOff - 8.2} 136 C${cx - sOff - 5.5} 116, ${cx - sOff - 3.5} 98, ${cx - sOff - 1.5} 83.5 C${cx - wOff - 1} 102, ${cx - wOff - 0.5} 118, ${cx - wOff} 132 C${cx - hOff - 1} 138, ${cx - hOff - 0.5} 144, ${cx - hOff} 149 C${cx - hOff - 1.5} 168, ${cx - hOff} 186, ${cx - hOff + 2.5} 202 L${cx - hOff + 2} 259.5 C${cx - hOff + 4.5} 261.5, ${cx - hOff + 7.5} 261.5, ${cx - hOff + 8.5} 259.5 L${cx - hOff + 10.2} 204 C${cx - 5.5} 182, ${cx - 3.2} 165, ${cx - 1.5} 154 L${cx + 1.5} 154 C${cx + 3.2} 165, ${cx + 5.5} 182, ${cx + hOff - 10.2} 204 L${cx + hOff - 8.5} 259.5 C${cx + hOff - 7.5} 261.5, ${cx + hOff - 4.5} 261.5, ${cx + hOff - 2} 259.5 L${cx + hOff - 2.5} 202 C${cx + hOff} 186, ${cx + hOff + 1.5} 168, ${cx + hOff} 149 C${cx + hOff + 0.5} 144, ${cx + hOff + 1} 138, ${cx + wOff} 132 C${cx + wOff + 0.5} 118, ${cx + wOff + 1} 102, ${cx + sOff + 1.5} 83.5 C${cx + sOff + 3.5} 98, ${cx + sOff + 5.5} 116, ${cx + sOff + 8.2} 136 L${cx + sOff + 10.8} 145.5 C${cx + sOff + 12} 148, ${cx + sOff + 16} 148, ${cx + sOff + 17.5} 145.5 L${cx + sOff + 14.5} 135.5 C${cx + sOff + 12.2} 115, ${cx + sOff + 10.5} 94, ${cx + sOff + 8.2} 74.5 C${cx + sOff + 6.5} 61.5, ${cx + sOff + 1} 56.5, ${cx + 9.5} 55.5 Z" class="body-frame" />
 
-          <path d="M${cx - 9} 59 L${cx - 1} 62 L${cx - 1} 68 L${cx - 16} 66 Z" class="${cls("upper_chest")}" />
-          <path d="M${cx + 9} 59 L${cx + 1} 62 L${cx + 1} 68 L${cx + 16} 66 Z" class="${cls("upper_chest")}" />
-          <path d="M${cx - 16} 66 C${cx - 10} 67, ${cx - 5} 68, ${cx - 1} 68 L${cx - 1} 82 C${cx - 8} 83, ${cx - 15} 80, ${cx - 17} 74 Z" class="${cls("chest")}" />
-          <path d="M${cx + 16} 66 C${cx + 10} 67, ${cx + 5} 68, ${cx + 1} 68 L${cx + 1} 82 C${cx + 8} 83, ${cx + 15} 80, ${cx + 17} 74 Z" class="${cls("chest")}" />
+          <!-- Traps (Collar / Superior Trapezius) -->
+          <path d="M${cx - 5.5} 48.5 C${cx - 2} 50, ${cx + 2} 50, ${cx + 5.5} 48.5 C${cx + 10.5} 51.5, ${cx + 15.5} 54.5, ${cx + 18.5} 57.5 C${cx + 13} 59.5, ${cx + 6.5} 58.5, ${cx} 54.5 C${cx - 6.5} 58.5, ${cx - 13} 59.5, ${cx - 18.5} 57.5 C${cx - 15.5} 54.5, ${cx - 10.5} 51.5, ${cx - 5.5} 48.5 Z" class="${cls("traps")}" />
 
-          <rect x="${cx - 7.5}" y="84" width="6.5" height="12" rx="2" class="${cls("abs")}" />
-          <rect x="${cx + 1}" y="84" width="6.5" height="12" rx="2" class="${cls("abs")}" />
-          <rect x="${cx - 8}" y="98" width="7" height="13" rx="2" class="${cls("abs")}" />
-          <rect x="${cx + 1}" y="98" width="7" height="13" rx="2" class="${cls("abs")}" />
-          <path d="M${cx - 8} 113 L${cx - 1} 113 L${cx - 1} 130 L${cx - 6.5} 130 Z" class="${cls("abs")}" />
-          <path d="M${cx + 1} 113 L${cx + 8} 113 L${cx + 6.5} 130 L${cx + 1} 130 Z" class="${cls("abs")}" />
+          <!-- Lateral & Anterior Deltoids -->
+          <path d="M${cx - sOff + 2.5} 56.8 C${cx - sOff - 4.5} 57.5, ${cx - sOff - 7.5} 64.5, ${cx - sOff - 4.5} 72.5 C${cx - sOff - 1.5} 73.2, ${cx - sOff + 1} 72.2, ${cx - sOff + 2} 70.5 C${cx - sOff + 3.2} 65.5, ${cx - sOff + 3.5} 60.5, ${cx - sOff + 2.5} 56.8 Z" class="${cls("side_delts")}" />
+          <path d="M${cx + sOff - 2.5} 56.8 C${cx + sOff + 4.5} 57.5, ${cx + sOff + 7.5} 64.5, ${cx + sOff + 4.5} 72.5 C${cx + sOff + 1.5} 73.2, ${cx + sOff - 1} 72.2, ${cx + sOff - 2} 70.5 C${cx + sOff - 3.2} 65.5, ${cx + sOff - 3.5} 60.5, ${cx + sOff - 2.5} 56.8 Z" class="${cls("side_delts")}" />
+          <path d="M${cx - sOff + 2.8} 56.8 C${cx - sOff + 7.8} 58.8, ${cx - sOff + 8.8} 65.8, ${cx - sOff + 3.8} 72.5 C${cx - sOff + 1.5} 72, ${cx - sOff + 0.8} 69.5, ${cx - sOff + 1.5} 65.5 Z" class="${cls("front_delts")}" />
+          <path d="M${cx + sOff - 2.8} 56.8 C${cx + sOff - 7.8} 58.8, ${cx + sOff - 8.8} 65.8, ${cx + sOff - 3.8} 72.5 C${cx + sOff - 1.5} 72, ${cx + sOff - 0.8} 69.5, ${cx + sOff - 1.5} 65.5 Z" class="${cls("front_delts")}" />
 
-          <path d="M${cx - 16} 81 L${cx - 9} 85 L${cx - 9} 129 L${cx - wOff} 130 C${cx - wOff - 1} 112, ${cx - wOff - 1} 96, ${cx - 16} 81 Z" class="${cls("obliques")}" />
-          <path d="M${cx + 16} 81 L${cx + 9} 85 L${cx + 9} 129 L${cx + wOff} 130 C${cx + wOff + 1} 112, ${cx + wOff + 1} 96, ${cx + 16} 81 Z" class="${cls("obliques")}" />
+          <!-- Clavicular (Upper Chest) & Sternal Pectoralis -->
+          <path d="M${cx - 9.5} 58.5 C${cx - 6.5} 60, ${cx - 3.5} 61.5, ${cx - 1.2} 62 L${cx - 1.2} 67.5 C${cx - 6.5} 67.2, ${cx - 11.8} 66.5, ${cx - 16.2} 65.5 C${cx - 14.2} 62.5, ${cx - 11.8} 60.2, ${cx - 9.5} 58.5 Z" class="${cls("upper_chest")}" />
+          <path d="M${cx + 9.5} 58.5 C${cx + 6.5} 60, ${cx + 3.5} 61.5, ${cx + 1.2} 62 L${cx + 1.2} 67.5 C${cx + 6.5} 67.2, ${cx + 11.8} 66.5, ${cx + 16.2} 65.5 C${cx + 14.2} 62.5, ${cx + 11.8} 60.2, ${cx + 9.5} 58.5 Z" class="${cls("upper_chest")}" />
+          <path d="M${cx - 16.2} 66.2 C${cx - 11.2} 67.5, ${cx - 5.8} 68.2, ${cx - 1.2} 68.2 L${cx - 1.2} 81.5 C${cx - 7.5} 82.8, ${cx - 14.5} 80.2, ${cx - 16.8} 74.2 C${cx - 17.4} 71.2, ${cx - 17.0} 68.5, ${cx - 16.2} 66.2 Z" class="${cls("chest")}" />
+          <path d="M${cx + 16.2} 66.2 C${cx + 11.2} 67.5, ${cx + 5.8} 68.2, ${cx + 1.2} 68.2 L${cx + 1.2} 81.5 C${cx + 7.5} 82.8, ${cx + 14.5} 80.2, ${cx + 16.8} 74.2 C${cx + 17.4} 71.2, ${cx + 17.0} 68.5, ${cx + 16.2} 66.2 Z" class="${cls("chest")}" />
 
-          <path d="M${cx - sOff - 4} 74 C${cx - sOff - 9} 82, ${cx - sOff - 10} 95, ${cx - sOff - 6} 105 L${cx - sOff - 1} 104 C${cx - sOff} 93, ${cx - sOff - 1} 82, ${cx - sOff - 4} 74 Z" class="${cls("biceps")}" />
-          <path d="M${cx + sOff + 4} 74 C${cx + sOff + 9} 82, ${cx + sOff + 10} 95, ${cx + sOff + 6} 105 L${cx + sOff + 1} 104 C${cx + sOff} 93, ${cx + sOff + 1} 82, ${cx + sOff + 4} 74 Z" class="${cls("biceps")}" />
-          <path d="M${cx - sOff - 7} 106 L${cx - sOff - 1} 105 L${cx - sOff - 9} 136 L${cx - sOff - 14} 135 Z" class="${cls("forearms")}" />
-          <path d="M${cx + sOff + 7} 106 L${cx + sOff + 1} 105 L${cx + sOff + 9} 136 L${cx + sOff + 14} 135 Z" class="${cls("forearms")}" />
+          <!-- Rectus Abdominis (Sculpted Six-Pack Segments) -->
+          <path d="M${cx - 7.5} 84.5 C${cx - 5.2} 83.8, ${cx - 2.8} 83.8, ${cx - 1.2} 84.5 L${cx - 1.2} 95.5 C${cx - 3.2} 96.2, ${cx - 6.2} 96.2, ${cx - 7.8} 95.2 C${cx - 8.2} 91.5, ${cx - 8.0} 87.8, ${cx - 7.5} 84.5 Z" class="${cls("abs")}" />
+          <path d="M${cx + 7.5} 84.5 C${cx + 5.2} 83.8, ${cx + 2.8} 83.8, ${cx + 1.2} 84.5 L${cx + 1.2} 95.5 C${cx + 3.2} 96.2, ${cx + 6.2} 96.2, ${cx + 7.8} 95.2 C${cx + 8.2} 91.5, ${cx + 8.0} 87.8, ${cx + 7.5} 84.5 Z" class="${cls("abs")}" />
+          <path d="M${cx - 7.8} 98.2 C${cx - 5.2} 97.6, ${cx - 2.8} 97.6, ${cx - 1.2} 98.2 L${cx - 1.2} 110.2 C${cx - 3.5} 110.8, ${cx - 6.5} 110.8, ${cx - 8.2} 109.8 C${cx - 8.5} 105.8, ${cx - 8.3} 101.8, ${cx - 7.8} 98.2 Z" class="${cls("abs")}" />
+          <path d="M${cx + 7.8} 98.2 C${cx + 5.2} 97.6, ${cx + 2.8} 97.6, ${cx + 1.2} 98.2 L${cx + 1.2} 110.2 C${cx + 3.5} 110.8, ${cx + 6.5} 110.8, ${cx + 8.2} 109.8 C${cx + 8.5} 105.8, ${cx + 8.3} 101.8, ${cx + 7.8} 98.2 Z" class="${cls("abs")}" />
+          <path d="M${cx - 8.0} 113 C${cx - 5.2} 112.5, ${cx - 2.8} 112.5, ${cx - 1.2} 113 L${cx - 1.2} 129.5 C${cx - 3.8} 130.5, ${cx - 6.2} 130.2, ${cx - 7.2} 128.5 C${cx - 7.8} 123.2, ${cx - 8.1} 117.8, ${cx - 8.0} 113 Z" class="${cls("abs")}" />
+          <path d="M${cx + 8.0} 113 C${cx + 5.2} 112.5, ${cx + 2.8} 112.5, ${cx + 1.2} 113 L${cx + 1.2} 129.5 C${cx + 3.8} 130.5, ${cx + 6.2} 130.2, ${cx + 7.2} 128.5 C${cx + 7.8} 123.2, ${cx + 8.1} 117.8, ${cx + 8.0} 113 Z" class="${cls("abs")}" />
 
-          <path d="M${cx - hOff + 1} 134 L${cx - 8} 145 L${cx - hOff + 2} 152 Z" class="${cls("hip_flexors")}" />
-          <path d="M${cx + hOff - 1} 134 L${cx + 8} 145 L${cx + hOff - 2} 152 Z" class="${cls("hip_flexors")}" />
-          <path d="M${cx - hOff + 1} 151 C${cx - hOff - 2} 168, ${cx - hOff - 1} 184, ${cx - hOff + 3} 197 L${cx - 7} 197 L${cx - 6} 154 Z" class="${cls("quads")}" />
-          <path d="M${cx + hOff - 1} 151 C${cx + hOff + 2} 168, ${cx + hOff + 1} 184, ${cx + hOff - 3} 197 L${cx + 7} 197 L${cx + 6} 154 Z" class="${cls("quads")}" />
-          <path d="M${cx - 6} 154 L${cx - 1.5} 158 L${cx - 3} 195 L${cx - 7} 195 Z" class="${cls("adductors")}" />
-          <path d="M${cx + 6} 154 L${cx + 1.5} 158 L${cx + 3} 195 L${cx + 7} 195 Z" class="${cls("adductors")}" />
-          <path d="M${cx - hOff + 4} 211 C${cx - hOff + 1} 228, ${cx - hOff + 2} 245, ${cx - hOff + 4} 260 L${cx - 7} 260 L${cx - 6} 211 Z" class="${cls("calves")}" />
-          <path d="M${cx + hOff - 4} 211 C${cx + hOff - 1} 228, ${cx + hOff - 2} 245, ${cx + hOff - 4} 260 L${cx + 7} 260 L${cx + 6} 211 Z" class="${cls("calves")}" />
+          <!-- External Obliques -->
+          <path d="M${cx - 16.2} 81.2 C${cx - 13.2} 83, ${cx - 10.8} 84.5, ${cx - 9.2} 85.5 L${cx - 9.2} 129.2 L${cx - wOff} 129.8 C${cx - wOff - 1.4} 113.5, ${cx - wOff - 1.2} 96.8, ${cx - 16.2} 81.2 Z" class="${cls("obliques")}" />
+          <path d="M${cx + 16.2} 81.2 C${cx + 13.2} 83, ${cx + 10.8} 84.5, ${cx + 9.2} 85.5 L${cx + 9.2} 129.2 L${cx + wOff} 129.8 C${cx + wOff + 1.4} 113.5, ${cx + wOff + 1.2} 96.8, ${cx + 16.2} 81.2 Z" class="${cls("obliques")}" />
+
+          <!-- Biceps Brachii & Brachioradialis / Forearms -->
+          <path d="M${cx - sOff - 4.2} 74.2 C${cx - sOff - 8.8} 82.5, ${cx - sOff - 9.5} 94.8, ${cx - sOff - 5.8} 104.8 C${cx - sOff - 3.5} 105.2, ${cx - sOff - 1.8} 104.5, ${cx - sOff - 1.2} 103.5 C${cx - sOff - 0.5} 93, ${cx - sOff - 1.2} 82.2, ${cx - sOff - 4.2} 74.2 Z" class="${cls("biceps")}" />
+          <path d="M${cx + sOff + 4.2} 74.2 C${cx + sOff + 8.8} 82.5, ${cx + sOff + 9.5} 94.8, ${cx + sOff + 5.8} 104.8 C${cx + sOff + 3.5} 105.2, ${cx + sOff + 1.8} 104.5, ${cx + sOff + 1.2} 103.5 C${cx + sOff + 0.5} 93, ${cx + sOff + 1.2} 82.2, ${cx + sOff + 4.2} 74.2 Z" class="${cls("biceps")}" />
+          <path d="M${cx - sOff - 6.8} 106.2 C${cx - sOff - 4.5} 105.8, ${cx - sOff - 2.5} 105.5, ${cx - sOff - 1.2} 105.5 L${cx - sOff - 9.2} 135.8 L${cx - sOff - 13.8} 134.8 C${cx - sOff - 11.5} 125.2, ${cx - sOff - 9.2} 115.5, ${cx - sOff - 6.8} 106.2 Z" class="${cls("forearms")}" />
+          <path d="M${cx + sOff + 6.8} 106.2 C${cx + sOff + 4.5} 105.8, ${cx + sOff + 2.5} 105.5, ${cx + sOff + 1.2} 105.5 L${cx + sOff + 9.2} 135.8 L${cx + sOff + 13.8} 134.8 C${cx + sOff + 11.5} 125.2, ${cx + sOff + 9.2} 115.5, ${cx + sOff + 6.8} 106.2 Z" class="${cls("forearms")}" />
+
+          <!-- Hip Flexors (Iliopsoas / Sartorius) -->
+          <path d="M${cx - hOff + 0.8} 134.5 C${cx - 4.5} 138.5, ${cx - 7.5} 142, ${cx - 8.2} 145.5 L${cx - hOff + 1.8} 151.5 Z" class="${cls("hip_flexors")}" />
+          <path d="M${cx + hOff - 0.8} 134.5 C${cx + 4.5} 138.5, ${cx + 7.5} 142, ${cx + 8.2} 145.5 L${cx + hOff - 1.8} 151.5 Z" class="${cls("hip_flexors")}" />
+
+          <!-- Quadriceps (Rectus Femoris & Vastus Lateralis) -->
+          <path d="M${cx - hOff + 1.2} 151.5 C${cx - hOff - 2.2} 168.5, ${cx - hOff - 1.2} 184.5, ${cx - hOff + 3.2} 197.2 L${cx - 6.8} 197.2 C${cx - 6.2} 182.5, ${cx - 5.8} 168.2, ${cx - 5.5} 154.5 Z" class="${cls("quads")}" />
+          <path d="M${cx + hOff - 1.2} 151.5 C${cx + hOff + 2.2} 168.5, ${cx + hOff + 1.2} 184.5, ${cx + hOff - 3.2} 197.2 L${cx + 6.8} 197.2 C${cx + 6.2} 182.5, ${cx + 5.8} 168.2, ${cx + 5.5} 154.5 Z" class="${cls("quads")}" />
+
+          <!-- Adductors (Inner Thigh) -->
+          <path d="M${cx - 5.5} 154.8 L${cx - 1.5} 158.2 L${cx - 3.2} 195.2 L${cx - 6.8} 195.2 Z" class="${cls("adductors")}" />
+          <path d="M${cx + 5.5} 154.8 L${cx + 1.5} 158.2 L${cx + 3.2} 195.2 L${cx + 6.8} 195.2 Z" class="${cls("adductors")}" />
+
+          <!-- Gastrocnemius / Tibialis Anterior (Calves / Shins) -->
+          <path d="M${cx - hOff + 3.8} 211.5 C${cx - hOff + 0.8} 228.5, ${cx - hOff + 1.8} 245, ${cx - hOff + 3.8} 259.5 L${cx - 6.8} 259.5 C${cx - 6.2} 243.5, ${cx - 5.8} 227.5, ${cx - 5.5} 211.5 Z" class="${cls("calves")}" />
+          <path d="M${cx + hOff - 3.8} 211.5 C${cx + hOff - 0.8} 228.5, ${cx + hOff - 1.8} 245, ${cx + hOff - 3.8} 259.5 L${cx + 6.8} 259.5 C${cx + 6.2} 243.5, ${cx + 5.8} 227.5, ${cx + 5.5} 211.5 Z" class="${cls("calves")}" />
         `;
       }
 
       return `
-        <text x="${cx}" y="278" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="600" letter-spacing="0.08em">BACK</text>
+        <text x="${cx}" y="279" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="700" letter-spacing="0.09em">BACK</text>
         <line x1="${cx - hOff}" y1="268" x2="${cx + hOff}" y2="268" class="bp-dim" />
-        <path d="M${cx} 21 C${cx - 8} 21, ${cx - 11} 27, ${cx - 10} 36 C${cx - 9} 43, ${cx - 4} 47, ${cx} 47 C${cx + 4} 47, ${cx + 9} 43, ${cx + 10} 36 C${cx + 11} 27, ${cx + 8} 21, ${cx} 21 Z" class="body-frame" />
-        <path d="M${cx - 5.5} 46 L${cx + 5.5} 46 L${cx + 8} 56 L${cx - 8} 56 Z" class="body-frame" />
-        <path d="M${cx - 8} 56 C${cx - sOff} 57, ${cx - sOff - 6} 62, ${cx - sOff - 8} 75 L${cx - sOff - 14} 135 L${cx - sOff - 17} 145 L${cx - sOff - 11} 147 L${cx - sOff - 8} 136 L${cx - sOff - 2} 84 L${cx - wOff} 132 L${cx - hOff} 148 L${cx - hOff + 3} 202 L${cx - hOff + 2} 260 L${cx - hOff + 8} 260 L${cx - hOff + 10} 204 L${cx - 2} 154 L${cx + 2} 154 L${cx + hOff - 10} 204 L${cx + hOff - 8} 260 L${cx + hOff - 2} 260 L${cx + hOff - 3} 202 L${cx + hOff} 148 L${cx + wOff} 132 L${cx + sOff + 2} 84 L${cx + sOff + 8} 136 L${cx + sOff + 11} 147 L${cx + sOff + 17} 145 L${cx + sOff + 14} 135 L${cx + sOff + 8} 75 C${cx + sOff + 6} 62, ${cx + sOff} 57, ${cx + 8} 56 Z" class="body-frame" />
+        <path d="M${cx} 20 C${cx - 7.5} 20, ${cx - 10.5} 26.5, ${cx - 9.5} 35.5 C${cx - 8.5} 42.5, ${cx - 3.8} 46.8, ${cx} 46.8 C${cx + 3.8} 46.8, ${cx + 8.5} 42.5, ${cx + 9.5} 35.5 C${cx + 10.5} 26.5, ${cx + 7.5} 20, ${cx} 20 Z" class="body-frame" />
+        <path d="M${cx - 5.2} 45.5 C${cx - 5.5} 50, ${cx - 7.2} 53.5, ${cx - 9.5} 55.5 L${cx + 9.5} 55.5 C${cx + 7.2} 53.5, ${cx + 5.5} 50, ${cx + 5.2} 45.5 Z" class="body-frame" />
+        <path d="M${cx - 9.5} 55.5 C${cx - sOff - 1} 56.5, ${cx - sOff - 6.5} 61.5, ${cx - sOff - 8.2} 74.5 C${cx - sOff - 10.5} 94, ${cx - sOff - 12.2} 115, ${cx - sOff - 14.5} 135.5 L${cx - sOff - 17.5} 145.5 C${cx - sOff - 16} 148, ${cx - sOff - 12} 148, ${cx - sOff - 10.8} 145.5 L${cx - sOff - 8.2} 136 C${cx - sOff - 5.5} 116, ${cx - sOff - 3.5} 98, ${cx - sOff - 1.5} 83.5 C${cx - wOff - 1} 102, ${cx - wOff - 0.5} 118, ${cx - wOff} 132 C${cx - hOff - 1} 138, ${cx - hOff - 0.5} 144, ${cx - hOff} 149 C${cx - hOff - 1.5} 168, ${cx - hOff} 186, ${cx - hOff + 2.5} 202 L${cx - hOff + 2} 259.5 C${cx - hOff + 4.5} 261.5, ${cx - hOff + 7.5} 261.5, ${cx - hOff + 8.5} 259.5 L${cx - hOff + 10.2} 204 C${cx - 5.5} 182, ${cx - 3.2} 165, ${cx - 1.5} 154 L${cx + 1.5} 154 C${cx + 3.2} 165, ${cx + 5.5} 182, ${cx + hOff - 10.2} 204 L${cx + hOff - 8.5} 259.5 C${cx + hOff - 7.5} 261.5, ${cx + hOff - 4.5} 261.5, ${cx + hOff - 2} 259.5 L${cx + hOff - 2.5} 202 C${cx + hOff} 186, ${cx + hOff + 1.5} 168, ${cx + hOff} 149 C${cx + hOff + 0.5} 144, ${cx + hOff + 1} 138, ${cx + wOff} 132 C${cx + wOff + 0.5} 118, ${cx + wOff + 1} 102, ${cx + sOff + 1.5} 83.5 C${cx + sOff + 3.5} 98, ${cx + sOff + 5.5} 116, ${cx + sOff + 8.2} 136 L${cx + sOff + 10.8} 145.5 C${cx + sOff + 12} 148, ${cx + sOff + 16} 148, ${cx + sOff + 17.5} 145.5 L${cx + sOff + 14.5} 135.5 C${cx + sOff + 12.2} 115, ${cx + sOff + 10.5} 94, ${cx + sOff + 8.2} 74.5 C${cx + sOff + 6.5} 61.5, ${cx + sOff + 1} 56.5, ${cx + 9.5} 55.5 Z" class="body-frame" />
 
-        <path d="M${cx - 6} 48 L${cx + 6} 48 L${cx + 16} 60 L${cx} 82 L${cx - 16} 60 Z" class="${cls("traps")}" />
-        <path d="M${cx - sOff + 3} 57 C${cx - sOff - 4} 58, ${cx - sOff - 7} 65, ${cx - sOff - 3} 73 L${cx - sOff + 2} 72 Z" class="${cls("rear_delts")}" />
-        <path d="M${cx + sOff - 3} 57 C${cx + sOff + 4} 58, ${cx + sOff + 7} 65, ${cx + sOff + 3} 73 L${cx + sOff - 2} 72 Z" class="${cls("rear_delts")}" />
-        <path d="M${cx - 15} 61 L${cx - 1} 82 L${cx - 1} 93 L${cx - 14} 88 Z" class="${cls("upper_back")}" />
-        <path d="M${cx + 15} 61 L${cx + 1} 82 L${cx + 1} 93 L${cx + 14} 88 Z" class="${cls("upper_back")}" />
-        <path d="M${cx - sOff + 1} 74 L${cx - 13} 89 L${cx - 5} 114 L${cx - wOff} 118 C${cx - sOff - 1} 103, ${cx - sOff - 1} 88, ${cx - sOff + 1} 74 Z" class="${cls("lats")}" />
-        <path d="M${cx + sOff - 1} 74 L${cx + 13} 89 L${cx + 5} 114 L${cx + wOff} 118 C${cx + sOff + 1} 103, ${cx + sOff + 1} 88, ${cx + sOff - 1} 74 Z" class="${cls("lats")}" />
-        <path d="M${cx - 5} 94 L${cx + 5} 94 L${cx + 7} 123 L${cx - 7} 123 Z" class="${cls("lower_back")}" />
-        <path d="M${cx - sOff - 4} 74 C${cx - sOff - 9} 82, ${cx - sOff - 10} 95, ${cx - sOff - 6} 105 L${cx - sOff - 1} 104 Z" class="${cls("triceps")}" />
-        <path d="M${cx + sOff + 4} 74 C${cx + sOff + 9} 82, ${cx + sOff + 10} 95, ${cx + sOff + 6} 105 L${cx + sOff + 1} 104 Z" class="${cls("triceps")}" />
-        <path d="M${cx - sOff - 7} 106 L${cx - sOff - 1} 105 L${cx - sOff - 9} 136 L${cx - sOff - 14} 135 Z" class="${cls("forearms")}" />
-        <path d="M${cx + sOff + 7} 106 L${cx + sOff + 1} 105 L${cx + sOff + 9} 136 L${cx + sOff + 14} 135 Z" class="${cls("forearms")}" />
-        <path d="M${cx - wOff} 123 L${cx - 1} 124 L${cx - 1} 152 C${cx - 9} 154, ${cx - hOff - 1} 148, ${cx - hOff} 137 Z" class="${cls("glutes")}" />
-        <path d="M${cx + wOff} 123 L${cx + 1} 124 L${cx + 1} 152 C${cx + 9} 154, ${cx + hOff + 1} 148, ${cx + hOff} 137 Z" class="${cls("glutes")}" />
-        <path d="M${cx - hOff + 1} 150 L${cx - 2} 153 L${cx - 3} 197 L${cx - hOff + 3} 197 Z" class="${cls("hamstrings")}" />
-        <path d="M${cx + hOff - 1} 150 L${cx + 2} 153 L${cx + 3} 197 L${cx + hOff - 3} 197 Z" class="${cls("hamstrings")}" />
-        <path d="M${cx - hOff + 4} 210 C${cx - hOff + 1} 228, ${cx - hOff + 2} 245, ${cx - hOff + 4} 260 L${cx - 3} 260 L${cx - 2} 210 Z" class="${cls("calves")}" />
-        <path d="M${cx + hOff - 4} 210 C${cx + hOff - 1} 228, ${cx + hOff - 2} 245, ${cx + hOff - 4} 260 L${cx + 3} 260 L${cx + 2} 210 Z" class="${cls("calves")}" />
+        <!-- Trapezius (Diamond / Kite Posterior Muscle) -->
+        <path d="M${cx - 5.5} 48 C${cx - 2} 49, ${cx + 2} 49, ${cx + 5.5} 48 C${cx + 10.5} 52, ${cx + 14.2} 56.5, ${cx + 15.8} 60.5 C${cx + 10.5} 67.5, ${cx + 5.2} 74.5, ${cx} 82.2 C${cx - 5.2} 74.5, ${cx - 10.5} 67.5, ${cx - 15.8} 60.5 C${cx - 14.2} 56.5, ${cx - 10.5} 52, ${cx - 5.5} 48 Z" class="${cls("traps")}" />
+
+        <!-- Rear Deltoids -->
+        <path d="M${cx - sOff + 2.8} 56.8 C${cx - sOff - 4.2} 57.8, ${cx - sOff - 6.8} 64.8, ${cx - sOff - 3.2} 72.5 L${cx - sOff + 1.8} 71.8 C${cx - sOff + 2.5} 66.5, ${cx - sOff + 2.8} 61.2, ${cx - sOff + 2.8} 56.8 Z" class="${cls("rear_delts")}" />
+        <path d="M${cx + sOff - 2.8} 56.8 C${cx + sOff + 4.2} 57.8, ${cx + sOff + 6.8} 64.8, ${cx + sOff + 3.2} 72.5 L${cx + sOff - 1.8} 71.8 C${cx + sOff - 2.5} 66.5, ${cx + sOff - 2.8} 61.2, ${cx + sOff - 2.8} 56.8 Z" class="${cls("rear_delts")}" />
+
+        <!-- Upper Back (Rhomboids / Infraspinatus) -->
+        <path d="M${cx - 14.8} 61.5 C${cx - 10.2} 68.5, ${cx - 5.5} 75.5, ${cx - 1.2} 82.2 L${cx - 1.2} 92.5 C${cx - 5.5} 91.2, ${cx - 9.8} 89.8, ${cx - 13.8} 88.2 C${cx - 14.2} 79.2, ${cx - 14.5} 70.2, ${cx - 14.8} 61.5 Z" class="${cls("upper_back")}" />
+        <path d="M${cx + 14.8} 61.5 C${cx + 10.2} 68.5, ${cx + 5.5} 75.5, ${cx + 1.2} 82.2 L${cx + 1.2} 92.5 C${cx + 5.5} 91.2, ${cx + 9.8} 89.8, ${cx + 13.8} 88.2 C${cx + 14.2} 79.2, ${cx + 14.5} 70.2, ${cx + 14.8} 61.5 Z" class="${cls("upper_back")}" />
+
+        <!-- Latissimus Dorsi (Swept Wing Contours) -->
+        <path d="M${cx - sOff + 1.2} 73.8 C${cx - 8.5} 78.8, ${cx - 11.2} 84.2, ${cx - 13.2} 89.2 C${cx - 10.2} 97.5, ${cx - 7.5} 105.8, ${cx - 5.2} 114.2 C${cx - wOff + 1.5} 115.5, ${cx - wOff - 0.5} 116.8, ${cx - wOff} 118.2 C${cx - sOff - 1.2} 103.5, ${cx - sOff - 0.8} 88.5, ${cx - sOff + 1.2} 73.8 Z" class="${cls("lats")}" />
+        <path d="M${cx + sOff - 1.2} 73.8 C${cx + 8.5} 78.8, ${cx + 11.2} 84.2, ${cx + 13.2} 89.2 C${cx + 10.2} 97.5, ${cx + 7.5} 105.8, ${cx + 5.2} 114.2 C${cx + wOff - 1.5} 115.5, ${cx + wOff + 0.5} 116.8, ${cx + wOff} 118.2 C${cx + sOff + 1.2} 103.5, ${cx + sOff + 0.8} 88.5, ${cx + sOff - 1.2} 73.8 Z" class="${cls("lats")}" />
+
+        <!-- Lower Back (Erector Spinae) -->
+        <path d="M${cx - 5.2} 94.2 C${cx - 1.8} 93.8, ${cx + 1.8} 93.8, ${cx + 5.2} 94.2 C${cx + 6.2} 103.5, ${cx + 6.8} 113.2, ${cx + 7.2} 122.8 C${cx + 2.4} 123.5, ${cx - 2.4} 123.5, ${cx - 7.2} 122.8 C${cx - 6.8} 113.2, ${cx - 6.2} 103.5, ${cx - 5.2} 94.2 Z" class="${cls("lower_back")}" />
+
+        <!-- Triceps Brachii & Posterior Forearms -->
+        <path d="M${cx - sOff - 4.2} 74.2 C${cx - sOff - 8.8} 82.5, ${cx - sOff - 9.5} 94.8, ${cx - sOff - 5.8} 104.8 L${cx - sOff - 1.2} 103.8 C${cx - sOff - 0.8} 93.5, ${cx - sOff - 1.5} 83.2, ${cx - sOff - 4.2} 74.2 Z" class="${cls("triceps")}" />
+        <path d="M${cx + sOff + 4.2} 74.2 C${cx + sOff + 8.8} 82.5, ${cx + sOff + 9.5} 94.8, ${cx + sOff + 5.8} 104.8 L${cx + sOff + 1.2} 103.8 C${cx + sOff + 0.8} 93.5, ${cx + sOff + 1.5} 83.2, ${cx + sOff + 4.2} 74.2 Z" class="${cls("triceps")}" />
+        <path d="M${cx - sOff - 6.8} 106.2 L${cx - sOff - 1.2} 105.5 L${cx - sOff - 9.2} 135.8 L${cx - sOff - 13.8} 134.8 Z" class="${cls("forearms")}" />
+        <path d="M${cx + sOff + 6.8} 106.2 L${cx + sOff + 1.2} 105.5 L${cx + sOff + 9.2} 135.8 L${cx + sOff + 13.8} 134.8 Z" class="${cls("forearms")}" />
+
+        <!-- Gluteus Maximus -->
+        <path d="M${cx - wOff} 123.2 C${cx - 5.5} 123.8, ${cx - 2.5} 124.2, ${cx - 1.2} 124.5 L${cx - 1.2} 151.8 C${cx - 8.5} 153.8, ${cx - hOff - 0.8} 148.2, ${cx - hOff} 137.2 Z" class="${cls("glutes")}" />
+        <path d="M${cx + wOff} 123.2 C${cx + 5.5} 123.8, ${cx + 2.5} 124.2, ${cx + 1.2} 124.5 L${cx + 1.2} 151.8 C${cx + 8.5} 153.8, ${cx + hOff + 0.8} 148.2, ${cx + hOff} 137.2 Z" class="${cls("glutes")}" />
+
+        <!-- Hamstrings -->
+        <path d="M${cx - hOff + 1.2} 150.5 C${cx - 4.2} 151.8, ${cx - 2.2} 152.5, ${cx - 1.8} 153.2 L${cx - 2.8} 197.2 L${cx - hOff + 3.2} 197.2 C${cx - hOff + 1.5} 181.5, ${cx - hOff + 1.2} 165.8, ${cx - hOff + 1.2} 150.5 Z" class="${cls("hamstrings")}" />
+        <path d="M${cx + hOff - 1.2} 150.5 C${cx + 4.2} 151.8, ${cx + 2.2} 152.5, ${cx + 1.8} 153.2 L${cx + 2.8} 197.2 L${cx + hOff - 3.2} 197.2 C${cx + hOff - 1.5} 181.5, ${cx + hOff - 1.2} 165.8, ${cx + hOff - 1.2} 150.5 Z" class="${cls("hamstrings")}" />
+
+        <!-- Calves (Gastrocnemius Heads) -->
+        <path d="M${cx - hOff + 3.8} 210.5 C${cx - hOff + 0.8} 227.5, ${cx - hOff + 1.8} 244.5, ${cx - hOff + 3.8} 259.5 L${cx - 2.8} 259.5 C${cx - 2.4} 243, ${cx - 2.2} 226.5, ${cx - 2.0} 210.5 Z" class="${cls("calves")}" />
+        <path d="M${cx + hOff - 3.8} 210.5 C${cx + hOff - 0.8} 227.5, ${cx + hOff - 1.8} 244.5, ${cx + hOff - 3.8} 259.5 L${cx + 2.8} 259.5 C${cx + 2.4} 243, ${cx + 2.2} 226.5, ${cx + 2.0} 210.5 Z" class="${cls("calves")}" />
       `;
     }
 
@@ -6985,8 +7050,42 @@ def ui() -> HTMLResponse:
         return "muscle-base";
       };
 
+      const defs = `
+        <defs>
+          <linearGradient id="bpBodyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="var(--body-frame)" stop-opacity="0.98" />
+            <stop offset="100%" stop-color="var(--surface-2)" stop-opacity="0.95" />
+          </linearGradient>
+          <linearGradient id="bpMuscleBaseGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="var(--muscle-base)" stop-opacity="0.96" />
+            <stop offset="100%" stop-color="var(--muscle-base)" stop-opacity="0.72" />
+          </linearGradient>
+          <linearGradient id="bpMuscleSecGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#f97316" stop-opacity="0.46" />
+            <stop offset="100%" stop-color="#ea580c" stop-opacity="0.24" />
+          </linearGradient>
+          <linearGradient id="bpMuscleWorkGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#fb923c" stop-opacity="0.78" />
+            <stop offset="100%" stop-color="#ea580c" stop-opacity="0.54" />
+          </linearGradient>
+          <linearGradient id="bpMusclePriGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#fdba74" />
+            <stop offset="35%" stop-color="#f97316" />
+            <stop offset="100%" stop-color="#c2410c" />
+          </linearGradient>
+          <filter id="bpGlow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="1.6" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+      `;
+
       return `
       <svg class="body-svg" viewBox="0 0 280 286" xmlns="http://www.w3.org/2000/svg">
+        ${defs}
         ${buildBlueprintGrid(280, 286)}
         ${buildSingleFigure(70, gender, "FRONT", cls)}
         ${buildSingleFigure(210, gender, "BACK", cls)}
