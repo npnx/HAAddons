@@ -5490,35 +5490,45 @@ def ui() -> HTMLResponse:
         </div>
       </div>
 
-      <div class="card" style="margin-bottom: 16px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
-          <h2 style="margin: 0;">Music Assistant</h2>
-          <div style="display: flex; align-items: center; gap: 8px;">
+      <div class="card" style="margin-bottom: 16px; padding: 10px 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <strong style="color: var(--accent);">Music Assistant</strong>
             <span class="muted" id="music-now-playing">No track info</span>
-            <button type="button" class="small secondary" onclick="loadMusicStatus()">Refresh</button>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+            <button type="button" class="small secondary" onclick="sendMusicCommand('previous')" title="Previous track">⏮</button>
+            <button type="button" class="small secondary" onclick="sendMusicCommand('play_pause')" title="Play / Pause">⏯</button>
+            <button type="button" class="small secondary" onclick="sendMusicCommand('next')" title="Next track">⏭</button>
+            <button type="button" class="small" onclick="toggleMusicPopup(true)">🎵 Player &amp; Playlists</button>
           </div>
         </div>
-        <div class="row-3">
-          <div>
-            <label style="margin-top: 0;">Player</label>
-            <select id="music-player-select" onchange="updateMusicNowPlayingLabel()"></select>
+      </div>
+
+      <div id="music-popup-modal" onclick="if(event.target===this) toggleMusicPopup(false)" style="display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); z-index: 80; align-items: center; justify-content: center; padding: 16px;">
+        <div class="card" style="width: min(480px, 100%); max-height: 90vh; overflow-y: auto; box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px;">
+            <h2 style="margin: 0;">Music Assistant</h2>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="small secondary" onclick="loadMusicStatus()">Refresh</button>
+              <button type="button" class="small secondary" onclick="toggleMusicPopup(false)">✕</button>
+            </div>
           </div>
-          <div>
-            <label style="margin-top: 0;">Playlist</label>
-            <select id="music-playlist-select"></select>
+          <div class="muted" id="music-popup-now-playing" style="margin-bottom: 10px;">No track info</div>
+          <label style="margin-top: 0;">Player</label>
+          <select id="music-player-select" onchange="updateMusicNowPlayingLabel()"></select>
+          <label>Playlist</label>
+          <select id="music-playlist-select"></select>
+          <label>Custom Playlist / URI</label>
+          <input id="music-custom-playlist" placeholder="Optional playlist name or URI" />
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;">
+            <button type="button" class="small" onclick="sendMusicCommand('play_playlist')">Play Playlist</button>
+            <button type="button" class="small secondary" onclick="sendMusicCommand('previous')">⏮ Prev</button>
+            <button type="button" class="small secondary" onclick="sendMusicCommand('play_pause')">⏯ Play / Pause</button>
+            <button type="button" class="small secondary" onclick="sendMusicCommand('next')">⏭ Next</button>
           </div>
-          <div>
-            <label style="margin-top: 0;">Custom Playlist / URI</label>
-            <input id="music-custom-playlist" placeholder="Optional playlist name or URI" />
-          </div>
+          <div class="muted" id="music-status-msg" style="margin-top: 8px;"></div>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
-          <button type="button" class="small" onclick="sendMusicCommand('play_playlist')">Play Playlist</button>
-          <button type="button" class="small secondary" onclick="sendMusicCommand('previous')">⏮ Prev</button>
-          <button type="button" class="small secondary" onclick="sendMusicCommand('play_pause')">⏯ Play / Pause</button>
-          <button type="button" class="small secondary" onclick="sendMusicCommand('next')">⏭ Next</button>
-        </div>
-        <div class="muted" id="music-status-msg" style="margin-top: 6px;"></div>
       </div>
 
       <input type="hidden" id="live-session-title" value="" />
@@ -9083,17 +9093,28 @@ def ui() -> HTMLResponse:
     // ---------- Music Assistant Controls ----------
     let musicStateCache = { players: [], playlists: [] };
 
+    function toggleMusicPopup(forceState = null) {
+      const modal = document.getElementById("music-popup-modal");
+      if (!modal) return;
+      const open = forceState !== null ? forceState : (modal.style.display === "none" || !modal.style.display);
+      modal.style.display = open ? "flex" : "none";
+      if (open) {
+        loadMusicStatus();
+      }
+    }
+
     function updateMusicNowPlayingLabel() {
       const ent = document.getElementById("music-player-select")?.value;
       const p = (musicStateCache.players || []).find(item => item.entity_id === ent);
       const el = document.getElementById("music-now-playing");
-      if (!el) return;
-      if (!p) {
-        el.textContent = "No player selected";
-        return;
+      const popEl = document.getElementById("music-popup-now-playing");
+      let label = "No player selected";
+      if (p) {
+        const track = p.media_title ? `${p.media_title}${p.media_artist ? " — " + p.media_artist : ""}` : (p.state || "Idle");
+        label = `${p.name}: ${track}`;
       }
-      const track = p.media_title ? `${p.media_title}${p.media_artist ? " — " + p.media_artist : ""}` : (p.state || "Idle");
-      el.textContent = `${p.name}: ${track}`;
+      if (el) el.textContent = label;
+      if (popEl) popEl.textContent = label;
     }
 
     async function loadMusicStatus() {
