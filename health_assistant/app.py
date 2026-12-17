@@ -2215,35 +2215,64 @@ class MusicControlRequest(BaseModel):
     media_content_type: str = Field(default="playlist", max_length=40)
 
 
-def _fetch_music_assistant_playlists(player_entity_ids: list[str]) -> list[dict[str, str]]:
+def _extract_playlist_candidates(obj: Any, source: str, out: list[dict[str, str]], seen: set[str]) -> None:
+    if isinstance(obj, list):
+        for item in obj:
+            _extract_playlist_candidates(item, source, out, seen)
+        return
+    if not isinstance(obj, dict):
+        return
+
+    ctype = str(obj.get("media_content_type") or obj.get("media_type") or "").lower()
+    cid = str(
+        obj.get("media_content_id")
+        or obj.get("uri")
+        or obj.get("item_id")
+        or obj.get("id")
+        or ""
+    ).strip()
+    ctitle = str(obj.get("title") or obj.get("name") or "").strip()
+
+    is_pl = (
+        "playlist" in ctype
+        or "playlist" in cid.lower()
+        or cid.startswith("library://playlist")
+    )
+    if is_pl and (cid or ctitle):
+        final_id = cid or ctitle
+        final_title = ctitle or cid
+        key = f"{final_id.lower()}||{final_title.lower()}"
+        if key not in seen:
+            seen.add(key)
+            out.append({"id": final_id, "title": final_title, "source": source})
+
+    for v in obj.values():
+        if isinstance(v, (dict, list)):
+            _extract_playlist_candidates(v, source, out, seen)
+
+
+def _fetch_music_assistant_playlists(player_entity_ids: list[str], all_states: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
     seen_ids: set[str] = set()
 
-    def _add_pl(pl_id: str, pl_title: str, source: str) -> None:
-        clean_id = (pl_id or "").strip()
-        clean_title = (pl_title or clean_id).strip()
-        if not clean_id or not clean_title:
-            return
-        dedup_key = f"{clean_id.lower()}||{clean_title.lower()}"
-        if dedup_key in seen_ids:
-            return
-        seen_ids.add(dedup_key)
-        found.append({"id": clean_id, "title": clean_title, "source": source})
+    # 1. Inspect any entity states or attributes that already contain playlist info
+    for st in (all_states or []):
+        ent = str(st.get("entity_id") or "")
+        attrs = st.get("attributes") or {}
+        if any(k in attrs for k in ("playlists", "playlist_list", "available_playlists", "items")):
+            _extract_playlist_candidates(attrs, f"state:{ent}", found, seen_ids)
 
-    # 1. Try HA media_player.browse_media service with return_response=true on candidate MA players
-    for ent in player_entity_ids[:4]:
-        for browse_type, browse_id in (
-            ("playlist", "library://playlist"),
-            ("playlists", "library://playlist"),
-            ("playlist", None),
-            ("", None),
-        ):
+    # 2. Try HA media_player.browse_media service across candidate players (root & playlist paths)
+    for ent in player_entity_ids[:6]:
+        browse_attempts: list[dict[str, Any]] = [
+            {"entity_id": ent},
+            {"entity_id": ent, "media_content_type": "playlist"},
+            {"entity_id": ent, "media_content_type": "playlist", "media_content_id": "library://playlist"},
+            {"entity_id": ent, "media_content_type": "playlists", "media_content_id": "library://playlist"},
+            {"entity_id": ent, "media_content_id": "library://playlist"},
+        ]
+        for svc_payload in browse_attempts:
             try:
-                svc_payload: dict[str, Any] = {"entity_id": ent}
-                if browse_type:
-                    svc_payload["media_content_type"] = browse_type
-                if browse_id:
-                    svc_payload["media_content_id"] = browse_id
                 b_resp = requests.post(
                     f"{HA_URL}/services/media_player/browse_media?return_response=true",
                     headers=ha_headers(),
@@ -2253,56 +2282,31 @@ def _fetch_music_assistant_playlists(player_entity_ids: list[str]) -> list[dict[
                 if not b_resp.ok:
                     continue
                 b_data = b_resp.json()
-                sr = (b_data.get("service_response") or b_data.get("result") or b_data)
-                if isinstance(sr, dict) and ent in sr and isinstance(sr[ent], dict):
-                    root = sr[ent]
-                elif isinstance(sr, dict):
-                    root = sr
-                else:
-                    root = {}
-
-                children = root.get("children") or []
-                for ch in children:
-                    if not isinstance(ch, dict):
-                        continue
-                    ctype = str(ch.get("media_content_type") or "").lower()
-                    cid = str(ch.get("media_content_id") or ch.get("uri") or ch.get("title") or "").strip()
-                    ctitle = str(ch.get("title") or cid).strip()
-                    if "playlist" in ctype or cid.startswith("library://playlist"):
-                        _add_pl(cid, ctitle, f"browse_media:{ent}")
+                _extract_playlist_candidates(b_data, f"browse_media:{ent}", found, seen_ids)
                 if found:
                     return found
             except requests.RequestException:
                 continue
 
-    # 2. Try music_assistant.get_library service action with return_response=true
-    try:
-        lib_resp = requests.post(
-            f"{HA_URL}/services/music_assistant/get_library?return_response=true",
-            headers=ha_headers(),
-            json={"media_type": "playlist", "limit": 200},
-            timeout=8,
-        )
-        if lib_resp.ok:
-            lib_json = lib_resp.json()
-            sr = lib_json.get("service_response") or lib_json.get("result") or lib_json
-            items = []
-            if isinstance(sr, dict):
-                items = sr.get("items") or sr.get("playlists") or []
-                if not items:
-                    for v in sr.values():
-                        if isinstance(v, list):
-                            items = v
-                            break
-            elif isinstance(sr, list):
-                items = sr
-            for it in items:
-                if isinstance(it, dict):
-                    pid = str(it.get("uri") or it.get("item_id") or it.get("id") or it.get("name") or "").strip()
-                    ptitle = str(it.get("name") or it.get("title") or pid).strip()
-                    _add_pl(pid, ptitle, "music_assistant.get_library")
-    except requests.RequestException:
-        pass
+    # 3. Try music_assistant.get_library service action with return_response=true
+    for lib_payload in (
+        {"media_type": "playlist", "limit": 200},
+        {"media_type": "playlists", "limit": 200},
+        {},
+    ):
+        try:
+            lib_resp = requests.post(
+                f"{HA_URL}/services/music_assistant/get_library?return_response=true",
+                headers=ha_headers(),
+                json=lib_payload,
+                timeout=8,
+            )
+            if lib_resp.ok:
+                _extract_playlist_candidates(lib_resp.json(), "music_assistant.get_library", found, seen_ids)
+                if found:
+                    return found
+        except requests.RequestException:
+            continue
 
     return found
 
@@ -2352,13 +2356,11 @@ def get_music_status() -> dict[str, Any]:
 
         if not playlists and players:
             ma_first = [p["entity_id"] for p in players if p.get("is_music_assistant")] + [p["entity_id"] for p in players if not p.get("is_music_assistant")]
-            playlists = _fetch_music_assistant_playlists(ma_first)
+            playlists = _fetch_music_assistant_playlists(ma_first, all_states=states if isinstance(states, list) else None)
     except requests.RequestException:
         pass
 
     return {"players": players, "playlists": playlists}
-
-
 @app.post("/api/music/control")
 def control_music(req: MusicControlRequest) -> dict[str, Any]:
     cmd = req.command.strip().lower()
