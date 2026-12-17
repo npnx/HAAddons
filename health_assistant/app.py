@@ -2206,6 +2206,98 @@ def invoke_ha_service_endpoint(
     return call_ha_service(req.domain, req.service, req.data)
 
 
+
+class MusicControlRequest(BaseModel):
+    player_entity_id: str = Field(..., min_length=1, max_length=140)
+    command: str = Field(..., min_length=1, max_length=40)
+    playlist_id: str = Field(default="", max_length=200)
+    playlist_title: str = Field(default="", max_length=200)
+    media_content_type: str = Field(default="playlist", max_length=40)
+
+
+@app.get("/api/music/status")
+def get_music_status() -> dict[str, Any]:
+    players: list[dict[str, Any]] = []
+    playlists: list[dict[str, Any]] = []
+    if not HA_TOKEN:
+        return {"players": players, "playlists": playlists}
+
+    try:
+        resp = requests.get(f"{HA_URL}/states", headers=ha_headers(), timeout=6)
+        resp.raise_for_status()
+        states = resp.json()
+        for st in states:
+            ent = str(st.get("entity_id") or "")
+            attrs = st.get("attributes") or {}
+            fname = str(attrs.get("friendly_name") or ent)
+            if ent.startswith("media_player."):
+                is_ma = "music_assistant" in str(attrs).lower() or "mass" in ent.lower() or "music" in fname.lower()
+                players.append({
+                    "entity_id": ent,
+                    "name": fname,
+                    "state": st.get("state"),
+                    "media_title": attrs.get("media_title") or "",
+                    "media_artist": attrs.get("media_artist") or "",
+                    "volume_level": attrs.get("volume_level"),
+                    "is_music_assistant": is_ma,
+                })
+            elif (ent.startswith("sensor.") or ent.startswith("input_select.")) and ("playlist" in ent.lower() or "playlist" in fname.lower()):
+                opts = attrs.get("options") or attrs.get("playlists") or []
+                if isinstance(opts, list):
+                    for idx, p_item in enumerate(opts):
+                        if isinstance(p_item, dict):
+                            pid = str(p_item.get("uri") or p_item.get("id") or p_item.get("name") or idx)
+                            ptitle = str(p_item.get("name") or p_item.get("title") or pid)
+                        else:
+                            pid = str(p_item)
+                            ptitle = str(p_item)
+                        if ptitle.strip():
+                            playlists.append({"id": pid, "title": ptitle, "source": ent})
+                cur_s = str(st.get("state") or "").strip()
+                if cur_s and cur_s.lower() not in ("unknown", "unavailable", "none", ""):
+                    if not any(p["title"] == cur_s for p in playlists):
+                        playlists.append({"id": cur_s, "title": cur_s, "source": ent})
+    except requests.RequestException:
+        pass
+
+    return {"players": players, "playlists": playlists}
+
+
+@app.post("/api/music/control")
+def control_music(req: MusicControlRequest) -> dict[str, Any]:
+    cmd = req.command.strip().lower()
+    ent = req.player_entity_id.strip()
+    if cmd == "play_playlist":
+        media_id = (req.playlist_id or req.playlist_title).strip()
+        if not media_id:
+            raise HTTPException(status_code=400, detail="Select a playlist or enter a playlist ID/URI.")
+        # Try music_assistant.play_media first if available, falling back to media_player.play_media
+        svc_data: dict[str, Any] = {
+            "entity_id": ent,
+            "media_content_id": media_id,
+            "media_content_type": req.media_content_type or "playlist",
+        }
+        try:
+            return call_ha_service("media_player", "play_media", svc_data)
+        except HTTPException:
+            return call_ha_service("music_assistant", "play_media", {
+                "entity_id": ent,
+                "media_id": media_id,
+                "media_type": req.media_content_type or "playlist",
+            })
+    elif cmd == "play":
+        return call_ha_service("media_player", "media_play", {"entity_id": ent})
+    elif cmd == "pause":
+        return call_ha_service("media_player", "media_pause", {"entity_id": ent})
+    elif cmd == "play_pause":
+        return call_ha_service("media_player", "media_play_pause", {"entity_id": ent})
+    elif cmd == "next":
+        return call_ha_service("media_player", "media_next_track", {"entity_id": ent})
+    elif cmd == "previous":
+        return call_ha_service("media_player", "media_previous_track", {"entity_id": ent})
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported music command '{cmd}'.")
+
 # ---------------- Core & Settings Endpoints ----------------
 
 @app.get("/api/health")
@@ -5190,27 +5282,7 @@ def ui() -> HTMLResponse:
             </form>
             <div id="exercise-library-list" style="margin-top: 12px;"></div>
 
-            <div style="border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px;">
-              <h3>Download Demo Media from GitHub Repo</h3>
-              <div class="muted">Pulls GIF/MP4/WebM demo files from a GitHub folder into persistent app storage (<code class="inline">/data/media</code>).</div>
-              <label>GitHub Repo URL</label>
-              <input id="gh-media-repo" placeholder="https://github.com/your-user/ha-custom-repo" />
-              <div class="row-2">
-                <div>
-                  <label>Branch</label>
-                  <input id="gh-media-branch" value="main" />
-                </div>
-                <div>
-                  <label>Folder Path in Repo</label>
-                  <input id="gh-media-path" value="health_assistant/media" />
-                </div>
-              </div>
-              <div class="row-2" style="margin-top: 8px;">
-                <button type="button" class="secondary" style="margin-top: 0;" onclick="syncMediaFromGitHub()">Download Media</button>
-                <button type="button" style="margin-top: 0;" onclick="autoAssignMediaFromGitHub()">Download &amp; Auto-Assign</button>
-              </div>
-              <div class="muted" id="gh-media-msg" style="margin-top: 6px;"></div>
-            </div>
+            
           </div>
 
           <div>
@@ -5265,6 +5337,14 @@ def ui() -> HTMLResponse:
     <div id="view-live" class="view">
       <div class="timer-banner">
         <div>
+          <div class="muted">Session Timer</div>
+          <div style="display: flex; align-items: center; gap: 8px; margin-top: 2px;">
+            <span class="timer-clock" id="session-timer-display">00:00</span>
+            <button type="button" class="small" id="session-start-btn" onclick="toggleSessionTimer()">Start</button>
+            <button type="button" class="small secondary" onclick="resetSessionTimer()">Reset</button>
+          </div>
+        </div>
+        <div>
           <div class="muted">Live Heart Rate</div>
           <div style="font-size: 1.4rem; font-weight: 700; display: flex; align-items: center; gap: 6px;">
             <span class="heart-pulse" aria-hidden="true">
@@ -5283,6 +5363,37 @@ def ui() -> HTMLResponse:
           <button type="button" class="small secondary" onclick="startRestTimer(90)">90s</button>
           <button type="button" class="small danger" onclick="stopRestTimer()">Stop</button>
         </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+          <h2 style="margin: 0;">Music Assistant</h2>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="muted" id="music-now-playing">No track info</span>
+            <button type="button" class="small secondary" onclick="loadMusicStatus()">Refresh</button>
+          </div>
+        </div>
+        <div class="row-3">
+          <div>
+            <label style="margin-top: 0;">Player</label>
+            <select id="music-player-select" onchange="updateMusicNowPlayingLabel()"></select>
+          </div>
+          <div>
+            <label style="margin-top: 0;">Playlist</label>
+            <select id="music-playlist-select"></select>
+          </div>
+          <div>
+            <label style="margin-top: 0;">Custom Playlist / URI</label>
+            <input id="music-custom-playlist" placeholder="Optional playlist name or URI" />
+          </div>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
+          <button type="button" class="small" onclick="sendMusicCommand('play_playlist')">Play Playlist</button>
+          <button type="button" class="small secondary" onclick="sendMusicCommand('previous')">⏮ Prev</button>
+          <button type="button" class="small secondary" onclick="sendMusicCommand('play_pause')">⏯ Play / Pause</button>
+          <button type="button" class="small secondary" onclick="sendMusicCommand('next')">⏭ Next</button>
+        </div>
+        <div class="muted" id="music-status-msg" style="margin-top: 6px;"></div>
       </div>
 
       <input type="hidden" id="live-session-title" value="" />
@@ -7385,61 +7496,7 @@ def ui() -> HTMLResponse:
       }
     });
 
-    async function syncMediaFromGitHub() {
-      const msg = document.getElementById("gh-media-msg");
-      const repo_url = document.getElementById("gh-media-repo").value.trim();
-      const branch = document.getElementById("gh-media-branch").value.trim() || "main";
-      const media_path = document.getElementById("gh-media-path").value.trim();
-      if (!repo_url) {
-        msg.textContent = "Enter a GitHub repository URL first.";
-        return;
-      }
-      msg.textContent = "Downloading media files...";
-      const res = await fetch("./api/media/sync-github", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url, branch, media_path }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        msg.textContent = data.count
-          ? `Downloaded ${data.count} file(s): ${data.downloaded.join(", ")}. Link any file with ./media/<filename> below.`
-          : "No supported media files (.gif, .mp4, .webm, .mov, .png, .jpg) found at that path.";
-      } else {
-        msg.textContent = data.detail || "Failed to download from GitHub.";
-      }
-    }
 
-    async function autoAssignMediaFromGitHub() {
-      const msg = document.getElementById("gh-media-msg");
-      const repo_url = document.getElementById("gh-media-repo").value.trim();
-      const branch = document.getElementById("gh-media-branch").value.trim() || "main";
-      const media_path = document.getElementById("gh-media-path").value.trim();
-      if (!repo_url) {
-        msg.textContent = "Enter a GitHub repository URL first.";
-        return;
-      }
-      msg.textContent = "Downloading and auto-assigning demo media...";
-      const res = await fetch("./api/media/auto-assign", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url, branch, media_path }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        msg.textContent = `Downloaded ${data.downloaded_count} file(s) and assigned ${data.assigned_count} exercise demo(s).`;
-        await loadEquipmentAndLibrary();
-      } else {
-        msg.textContent = data.detail || "Failed to auto-assign media.";
-      }
-    }
-
-    function toggleEditExercise(exId, forceState = null) {
-      const box = document.getElementById(`edit-ex-box-${exId}`);
-      if (!box) return;
-      const show = forceState !== null ? forceState : (box.style.display === "none");
-      box.style.display = show ? "block" : "none";
-    }
 
     async function saveEditedExercise(exId) {
       const ex = exerciseLibrary.find(e => e.id === exId) || {};
@@ -7689,9 +7746,15 @@ def ui() -> HTMLResponse:
           sets,
         };
       });
+      liveBlocks.forEach(blk => {
+        blk.sets.forEach(s => { s.reps_completed = false; });
+      });
       liveFocusedBlockIdx = 0;
       liveHrStart = null;
       liveHrPeak = null;
+      resetSessionTimer();
+      startSessionTimer();
+      loadMusicStatus();
       renderLiveBlocks();
       renderLiveBodyMap();
       switchTab("live");
@@ -7789,6 +7852,7 @@ def ui() -> HTMLResponse:
       const s = blk?.sets[setIdx];
       if (!s) return;
       s.completed = checked;
+      s.reps_completed = checked;
       liveFocusedBlockIdx = blockIdx;
       if (checked) {
         emitHaEvent("health_assistant_set_completed", {
@@ -7879,7 +7943,7 @@ def ui() -> HTMLResponse:
           <td>${s.set_number} <span class="muted">(${s.set_type})</span>${s.completed ? ` <span class="badge ok">Completed</span>` : ""}</td>
           <td class="muted">${s.target_reps} × ${s.target_weight}</td>
           <td><input type="number" step="0.5" value="${s.actual_weight}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, \'actual_weight\', this.value)" /></td>
-          <td><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, \'actual_reps\', this.value)" /></td>
+          <td><div style="display: flex; align-items: center; gap: 6px;"><input type="number" value="${s.actual_reps}" onchange="updateLiveSetField(${bIdx}, ${sIdx}, \'actual_reps\', this.value)" />${s.reps_completed || s.completed ? `<span class="badge ok">Done</span>` : ""}</div></td>
         </tr>
       `).join("");
 
@@ -7928,7 +7992,7 @@ def ui() -> HTMLResponse:
             <div class="rep-hero-row">
               <div>
                 <div class="muted">Current Rep (Set ${curSet ? curSet.set_number : 1}/${blk.sets.length})</div>
-                <div class="rep-hero-val">${activeReps} <span style="font-size: 1rem; font-weight: 600; color: var(--muted);">reps @ ${activeWeight}</span></div>
+                <div class="rep-hero-val">${activeReps} <span style="font-size: 1rem; font-weight: 600; color: var(--muted);">reps @ ${activeWeight}</span> ${curSet?.reps_completed ? `<span class="badge ok">Reps Done</span>` : ""}</div>
                 <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
                   <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_reps\', -1)">-1 Rep</button>
                   <button type="button" class="small secondary" onclick="adjustActiveSetValue(${bIdx}, \'actual_reps\', 1)">+1 Rep</button>
@@ -8833,6 +8897,139 @@ def ui() -> HTMLResponse:
       }
     }
 
+
+    // ---------- Workout Session Timer ----------
+    let sessionElapsedSec = 0;
+    let sessionTimerRunning = false;
+    let sessionTimerInterval = null;
+
+    function formatSessionClock(totalSecs) {
+      const s = Math.max(0, Math.floor(totalSecs));
+      const hrs = Math.floor(s / 3600);
+      const mins = Math.floor((s % 3600) / 60);
+      const secs = s % 60;
+      if (hrs > 0) {
+        return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+      }
+      return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function renderSessionTimer() {
+      const disp = document.getElementById("session-timer-display");
+      const btn = document.getElementById("session-start-btn");
+      if (disp) disp.textContent = formatSessionClock(sessionElapsedSec);
+      if (btn) btn.textContent = sessionTimerRunning ? "Pause" : "Start";
+    }
+
+    function startSessionTimer() {
+      if (sessionTimerRunning) return;
+      sessionTimerRunning = true;
+      renderSessionTimer();
+      if (sessionTimerInterval) clearInterval(sessionTimerInterval);
+      sessionTimerInterval = setInterval(() => {
+        sessionElapsedSec += 1;
+        renderSessionTimer();
+      }, 1000);
+    }
+
+    function toggleSessionTimer() {
+      if (sessionTimerRunning) {
+        sessionTimerRunning = false;
+        if (sessionTimerInterval) {
+          clearInterval(sessionTimerInterval);
+          sessionTimerInterval = null;
+        }
+        renderSessionTimer();
+      } else {
+        startSessionTimer();
+      }
+    }
+
+    function resetSessionTimer() {
+      sessionTimerRunning = false;
+      if (sessionTimerInterval) {
+        clearInterval(sessionTimerInterval);
+        sessionTimerInterval = null;
+      }
+      sessionElapsedSec = 0;
+      renderSessionTimer();
+    }
+
+    // ---------- Music Assistant Controls ----------
+    let musicStateCache = { players: [], playlists: [] };
+
+    function updateMusicNowPlayingLabel() {
+      const ent = document.getElementById("music-player-select")?.value;
+      const p = (musicStateCache.players || []).find(item => item.entity_id === ent);
+      const el = document.getElementById("music-now-playing");
+      if (!el) return;
+      if (!p) {
+        el.textContent = "No player selected";
+        return;
+      }
+      const track = p.media_title ? `${p.media_title}${p.media_artist ? " — " + p.media_artist : ""}` : (p.state || "Idle");
+      el.textContent = `${p.name}: ${track}`;
+    }
+
+    async function loadMusicStatus() {
+      try {
+        const res = await fetch("./api/music/status");
+        if (!res.ok) return;
+        musicStateCache = await res.json();
+        const pSel = document.getElementById("music-player-select");
+        const plSel = document.getElementById("music-playlist-select");
+        if (pSel) {
+          const prevP = pSel.value;
+          const players = musicStateCache.players || [];
+          pSel.innerHTML = players.length
+            ? players.map(p => `<option value="${p.entity_id}">${p.name} (${p.state || "idle"})</option>`).join("")
+            : `<option value="">No media players found</option>`;
+          if (prevP && players.some(p => p.entity_id === prevP)) pSel.value = prevP;
+        }
+        if (plSel) {
+          const prevPl = plSel.value;
+          const playlists = musicStateCache.playlists || [];
+          plSel.innerHTML = playlists.length
+            ? playlists.map(pl => `<option value="${pl.id}" data-title="${String(pl.title || "").replace(/"/g, "&quot;")}">${pl.title}</option>`).join("")
+            : `<option value="">No playlists found (enter below)</option>`;
+          if (prevPl && playlists.some(pl => pl.id === prevPl)) plSel.value = prevPl;
+        }
+        updateMusicNowPlayingLabel();
+      } catch (e) {}
+    }
+
+    async function sendMusicCommand(command) {
+      const msg = document.getElementById("music-status-msg");
+      const player_entity_id = document.getElementById("music-player-select")?.value || "";
+      if (!player_entity_id) {
+        if (msg) msg.textContent = "Select a media player first.";
+        return;
+      }
+      const plSel = document.getElementById("music-playlist-select");
+      const customPl = (document.getElementById("music-custom-playlist")?.value || "").trim();
+      const selOpt = plSel && plSel.selectedIndex >= 0 ? plSel.options[plSel.selectedIndex] : null;
+      const playlist_id = customPl || (plSel ? plSel.value : "");
+      const playlist_title = customPl || (selOpt?.dataset?.title || playlist_id);
+
+      const res = await fetch("./api/music/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          player_entity_id,
+          command,
+          playlist_id,
+          playlist_title,
+        }),
+      });
+      const data = await res.json();
+      if (msg) {
+        msg.textContent = res.ok
+          ? `Sent '${command}' to ${player_entity_id}.`
+          : (data.detail || "Music command failed.");
+      }
+      setTimeout(loadMusicStatus, 800);
+    }
+
     (async () => {
       const savedTheme = localStorage.getItem("ha_theme") || "dark";
       applyTheme(savedTheme);
@@ -8856,6 +9053,8 @@ def ui() -> HTMLResponse:
         loadFasting(),
         loadWorkouts(),
       ]);
+      renderSessionTimer();
+      loadMusicStatus();
       renderDraftExercises();
       renderLiveBlocks();
       await refreshAll();
