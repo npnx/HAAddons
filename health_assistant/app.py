@@ -127,6 +127,28 @@ DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 MEDIA_DIR = DATA_DIR / "media"
 MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+BUNDLED_MEDIA_DIRS: list[Path] = [
+    Path(__file__).resolve().parent / "media",
+    Path(__file__).resolve().parent / "bundled_media",
+    Path("./media").resolve(),
+]
+
+
+def _resolve_media_file(filename: str) -> Path | None:
+    safe_name = os.path.basename(filename)
+    if not safe_name or safe_name != filename or safe_name.startswith("."):
+        return None
+    primary = MEDIA_DIR / safe_name
+    if primary.exists() and primary.is_file():
+        return primary
+    for bdir in BUNDLED_MEDIA_DIRS:
+        try:
+            cand = bdir / safe_name
+            if cand.exists() and cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
 DB_PATH = DATA_DIR / "health_assistant.db"
 
 
@@ -2995,8 +3017,8 @@ def serve_exercise_media(filename: str):
     safe_name = os.path.basename(filename)
     if not safe_name or safe_name != filename or safe_name.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid media filename.")
-    file_path = MEDIA_DIR / safe_name
-    if not file_path.exists() or not file_path.is_file():
+    file_path = _resolve_media_file(safe_name)
+    if not file_path:
         raise HTTPException(status_code=404, detail="Media file not found.")
     ext = file_path.suffix.lower()
     mime_map = {
@@ -3143,13 +3165,18 @@ def list_body_map_assets(
     gender = (user.get("gender") or "male").strip().lower()
     if gender not in ("male", "female"):
         gender = "male"
+    seen_names: set[str] = set()
     files: list[str] = []
-    try:
-        for p in sorted(MEDIA_DIR.iterdir()):
-            if p.is_file() and p.suffix.lower() in (".svg", ".png", ".jpg", ".jpeg", ".webp"):
-                files.append(f"./media/{p.name}")
-    except OSError:
-        pass
+    search_dirs = [MEDIA_DIR, *BUNDLED_MEDIA_DIRS]
+    for sdir in search_dirs:
+        try:
+            for p in sorted(sdir.iterdir()):
+                if p.is_file() and p.suffix.lower() in (".svg", ".png", ".jpg", ".jpeg", ".webp"):
+                    if p.name not in seen_names:
+                        seen_names.add(p.name)
+                        files.append(f"./media/{p.name}")
+        except OSError:
+            continue
     custom_front = ""
     custom_back = ""
     for f_url in files:
