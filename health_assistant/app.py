@@ -2200,9 +2200,50 @@ def get_recovery_summary(
 
     fresh_count = max(0, 20 - len(fatigued_primary) - len(recovering_only))
 
+    muscle_to_overlay = {
+        "chest": "chest",
+        "upper_chest": "chest",
+        "front_delts": "delts",
+        "side_delts": "delts",
+        "rear_delts": "delts",
+        "biceps": "biceps",
+        "forearms": "biceps",
+        "abs": "core",
+        "obliques": "core",
+        "hip_flexors": "core",
+        "quads": "quads",
+        "adductors": "quads",
+        "calves": "calves",
+        "traps": "traps",
+        "upper_back": "traps",
+        "lats": "lats",
+        "lower_back": "lats",
+        "triceps": "triceps",
+        "glutes": "glutes_hamstrings",
+        "hamstrings": "glutes_hamstrings",
+    }
+    fatigue_scores: dict[str, float] = {}
+    fatigue_overlay_scores: dict[str, float] = {}
+    for m_raw in fatigued_primary:
+        m_key = slugify_metric_key(m_raw)
+        if m_key:
+            fatigue_scores[m_key] = max(fatigue_scores.get(m_key, 0.0), 0.85)
+            ov = muscle_to_overlay.get(m_key)
+            if ov:
+                fatigue_overlay_scores[ov] = max(fatigue_overlay_scores.get(ov, 0.0), 0.85)
+    for m_raw in recovering_only:
+        m_key = slugify_metric_key(m_raw)
+        if m_key:
+            fatigue_scores[m_key] = max(fatigue_scores.get(m_key, 0.0), 0.45)
+            ov = muscle_to_overlay.get(m_key)
+            if ov:
+                fatigue_overlay_scores[ov] = max(fatigue_overlay_scores.get(ov, 0.0), 0.45)
+
     return {
         "fatigued_muscles": sorted(fatigued_primary),
         "recovering_muscles": recovering_only,
+        "fatigue_scores": fatigue_scores,
+        "fatigue_overlay_scores": fatigue_overlay_scores,
         "fresh_muscle_count": fresh_count,
         "workouts_7d": int(weekly_count_row["c"] if weekly_count_row else 0),
         "muscle_last_trained": muscle_last_trained,
@@ -3210,7 +3251,7 @@ def list_body_map_assets(
             "front": f"./media/{f_rel}" if _resolve_media_subpath(f_rel) else "",
             "back": f"./media/{b_rel}" if _resolve_media_subpath(b_rel) else "",
         }
-    overlays_map = {
+    shared_overlays = {
         "front": {
             m: f"./media/overlays/front/{m}.png"
             for m in ("chest", "delts", "biceps", "core", "quads", "calves")
@@ -3222,12 +3263,35 @@ def list_body_map_assets(
             if _resolve_media_subpath(f"overlays/back/{m}.png")
         },
     }
+    coach_overlays: dict[str, dict[str, dict[str, str]]] = {}
+    for cid in ("ryu", "kira"):
+        c_front = {
+            m: (
+                f"./media/overlays/{cid}/front/{m}.png"
+                if _resolve_media_subpath(f"overlays/{cid}/front/{m}.png")
+                else shared_overlays["front"].get(m, "")
+            )
+            for m in ("chest", "delts", "biceps", "core", "quads", "calves")
+        }
+        c_back = {
+            m: (
+                f"./media/overlays/{cid}/back/{m}.png"
+                if _resolve_media_subpath(f"overlays/{cid}/back/{m}.png")
+                else shared_overlays["back"].get(m, "")
+            )
+            for m in ("traps", "lats", "triceps", "glutes_hamstrings")
+        }
+        coach_overlays[cid] = {
+            "front": {k: v for k, v in c_front.items() if v},
+            "back": {k: v for k, v in c_back.items() if v},
+        }
     return {
         "gender": gender,
         "custom_front": custom_front,
         "custom_back": custom_back,
         "coaches": coaches_map,
-        "overlays": overlays_map,
+        "overlays": shared_overlays,
+        "coach_overlays": coach_overlays,
         "media_files": files,
     }
 
@@ -5287,7 +5351,13 @@ def ui() -> HTMLResponse:
 
       <div class="grid">
         <div class="card">
-          <h2>Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+            <h2 style="margin: 0;">Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="small secondary active" id="dash-view-front-btn" onclick="setMapView('dashboard', 'front')">Front</button>
+              <button type="button" class="small secondary" id="dash-view-back-btn" onclick="setMapView('dashboard', 'back')">Back</button>
+            </div>
+          </div>
           <div class="muted" id="recovery-meta" style="margin-bottom: 8px;">Loading recovery status...</div>
           <div class="body-map-box">
             <div id="dash-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
@@ -5425,7 +5495,13 @@ def ui() -> HTMLResponse:
         </div>
 
         <div class="card">
-          <h2>Body Map • <span id="builder-gender-label">Male</span></h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+            <h2 style="margin: 0;">Body Map • <span id="builder-gender-label">Male</span></h2>
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="small secondary active" id="builder-view-front-btn" onclick="setMapView('builder', 'front')">Front</button>
+              <button type="button" class="small secondary" id="builder-view-back-btn" onclick="setMapView('builder', 'back')">Back</button>
+            </div>
+          </div>
           <div class="body-map-box">
             <div id="builder-body-svg-wrap" style="width: 100%; display: flex; justify-content: center;"></div>
             <div class="legend-row">
@@ -7184,7 +7260,7 @@ def ui() -> HTMLResponse:
     }
 
 
-    const COACH_OVERLAY_MASKS = {
+    const SHARED_OVERLAY_MASKS = {
       front: {
         chest: "./media/overlays/front/chest.png",
         delts: "./media/overlays/front/delts.png",
@@ -7200,6 +7276,54 @@ def ui() -> HTMLResponse:
         glutes_hamstrings: "./media/overlays/back/glutes_hamstrings.png",
       },
     };
+
+    const COACH_OVERLAY_MASKS = {
+      ryu: {
+        front: {
+          chest: "./media/overlays/ryu/front/chest.png",
+          delts: "./media/overlays/ryu/front/delts.png",
+          biceps: "./media/overlays/ryu/front/biceps.png",
+          core: "./media/overlays/ryu/front/core.png",
+          quads: "./media/overlays/ryu/front/quads.png",
+          calves: "./media/overlays/ryu/front/calves.png",
+        },
+        back: {
+          traps: "./media/overlays/ryu/back/traps.png",
+          lats: "./media/overlays/ryu/back/lats.png",
+          triceps: "./media/overlays/ryu/back/triceps.png",
+          glutes_hamstrings: "./media/overlays/ryu/back/glutes_hamstrings.png",
+        },
+      },
+      kira: {
+        front: {
+          chest: "./media/overlays/kira/front/chest.png",
+          delts: "./media/overlays/kira/front/delts.png",
+          biceps: "./media/overlays/kira/front/biceps.png",
+          core: "./media/overlays/kira/front/core.png",
+          quads: "./media/overlays/kira/front/quads.png",
+          calves: "./media/overlays/kira/front/calves.png",
+        },
+        back: {
+          traps: "./media/overlays/kira/back/traps.png",
+          lats: "./media/overlays/kira/back/lats.png",
+          triceps: "./media/overlays/kira/back/triceps.png",
+          glutes_hamstrings: "./media/overlays/kira/back/glutes_hamstrings.png",
+        },
+      },
+    };
+
+    const mapViewState = { dashboard: "front", builder: "front", live: null };
+
+    function setMapView(target, view) {
+      mapViewState[target] = view;
+      const fBtn = document.getElementById(`${target}-view-front-btn`);
+      const bBtn = document.getElementById(`${target}-view-back-btn`);
+      if (fBtn) fBtn.classList.toggle("active", view === "front");
+      if (bBtn) bBtn.classList.toggle("active", view === "back");
+      if (target === "dashboard") renderDashboardRecoveryMap();
+      if (target === "builder") renderBuilderBodyMap();
+      if (target === "live") renderLiveBodyMap();
+    }
 
     function mapToOverlayKeys(muscleSet) {
       const out = new Set();
@@ -7218,6 +7342,19 @@ def ui() -> HTMLResponse:
       return out;
     }
 
+    function getCoachOverlayMaskMap(coachId, view) {
+      const apiMap = bodyMapAssets?.coach_overlays?.[coachId]?.[view];
+      const coachMap = COACH_OVERLAY_MASKS?.[coachId]?.[view] || {};
+      const sharedMap = SHARED_OVERLAY_MASKS?.[view] || {};
+      const merged = { ...sharedMap, ...coachMap };
+      if (apiMap && typeof apiMap === "object") {
+        Object.entries(apiMap).forEach(([k, v]) => {
+          if (v) merged[k] = v;
+        });
+      }
+      return merged;
+    }
+
     function renderCoachOverlayOrSvg(wrapEl, { gender = "male", view = "front", primary = new Set(), workout = new Set(), secondary = new Set(), fatigue = {} }) {
       if (!wrapEl) return;
       const coachId = (activeUser.selected_coach || (gender === "female" ? "kira" : "ryu")).toLowerCase();
@@ -7229,17 +7366,27 @@ def ui() -> HTMLResponse:
       }
       const priKeys = mapToOverlayKeys(new Set([...primary, ...workout]));
       const secKeys = mapToOverlayKeys(secondary);
-      const maskEntries = Object.entries(COACH_OVERLAY_MASKS[view] || {});
+      const maskEntries = Object.entries(getCoachOverlayMaskMap(coachId, view));
       const masksHtml = maskEntries.map(([k, src]) => {
+        const fScore = Number(fatigue[k] || 0);
         let cls = "muscle-mask";
-        if (priKeys.has(k)) cls += " is-target";
-        else if (secKeys.has(k)) cls += " is-secondary";
-        else if ((fatigue[k] || 0) >= 0.6) cls += " is-fatigue-high";
-        return `<img class="${cls}" src="${src}" alt="${k}" onerror="this.style.display='none'" />`;
+        let styleAttr = "";
+        if (priKeys.has(k)) {
+          cls += " is-target";
+        } else if (secKeys.has(k)) {
+          cls += " is-secondary";
+        } else if (fScore >= 0.6) {
+          cls += " is-fatigue-high";
+          styleAttr = ` style="opacity: ${Math.min(0.95, 0.55 + fScore * 0.4).toFixed(2)}"`;
+        } else if (fScore > 0) {
+          cls += " is-secondary";
+          styleAttr = ` style="opacity: ${Math.min(0.55, 0.2 + fScore * 0.4).toFixed(2)}"`;
+        }
+        return `<img class="${cls}" src="${src}" alt="${k}"${styleAttr} onerror="this.src='${SHARED_OVERLAY_MASKS?.[view]?.[k] || src}'; this.onerror=function(){this.style.display='none';}" />`;
       }).join("");
       wrapEl.innerHTML = `
         <div class="coach-overlay-stage" data-coach="${coachId}" data-view="${view}">
-          <img class="base-plate" src="${baseSrc}" alt="${coachId} ${view}" onerror="this.closest('#dash-body-svg-wrap,#builder-body-svg-wrap').innerHTML = buildAnatomicalSvg('${gender}', new Set(), new Set(), new Set())" />
+          <img class="base-plate" src="${baseSrc}" alt="${coachId} ${view}" onerror="this.closest('#dash-body-svg-wrap,#builder-body-svg-wrap,#live-body-svg-wrap').innerHTML = buildAnatomicalSvg('${gender}', new Set(), new Set(), new Set())" />
           <div class="coach-overlay-layer">${masksHtml}</div>
         </div>
       `;
@@ -7291,9 +7438,11 @@ def ui() -> HTMLResponse:
       const gender = activeUser.gender || "male";
 
       document.getElementById("dash-gender-label").textContent = gender === "female" ? "Female" : "Male";
+      const dashView = mapViewState.dashboard || "front";
+      const dashFatigue = recoveryData.fatigue_overlay_scores || {};
       renderCoachOverlayOrSvg(
         document.getElementById("dash-body-svg-wrap"),
-        { gender, view: "front", primary: fatigued, secondary: recovering, fatigue: {} }
+        { gender, view: dashView, primary: fatigued, secondary: recovering, fatigue: dashFatigue }
       );
 
       const metaEl = document.getElementById("recovery-meta");
@@ -7351,9 +7500,11 @@ def ui() -> HTMLResponse:
 
       const gender = activeUser.gender || "male";
       document.getElementById("builder-gender-label").textContent = gender === "female" ? "Female" : "Male";
+      const builderView = mapViewState.builder || "front";
+      const builderFatigue = recoveryData.fatigue_overlay_scores || {};
       renderCoachOverlayOrSvg(
         document.getElementById("builder-body-svg-wrap"),
-        { gender, view: "front", primary, workout, secondary, fatigue: {} }
+        { gender, view: builderView, primary, workout, secondary, fatigue: builderFatigue }
       );
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
@@ -7363,7 +7514,38 @@ def ui() -> HTMLResponse:
     }
 
     function renderLiveBodyMap() {
-      return;
+      const wrapEl = document.getElementById("live-body-svg-wrap");
+      if (!wrapEl || !liveBlocks.length) return;
+      const primary = new Set();
+      const secondary = new Set();
+      const workout = new Set();
+      const blk = liveBlocks[liveFocusedBlockIdx] || liveBlocks[0];
+      const ex = exerciseLibrary.find(e => e.name.toLowerCase() === (blk.exercise_name || "").toLowerCase());
+      const p = normalizeMuscle(blk.muscle_group || ex?.muscle_group || "");
+      const secs = blk.secondary_muscles || ex?.secondary_muscles || [];
+      if (p) primary.add(p);
+      secs.forEach(sm => {
+        const n = normalizeMuscle(sm);
+        if (n && !primary.has(n)) secondary.add(n);
+      });
+      liveBlocks.forEach((b, idx) => {
+        if (idx === liveFocusedBlockIdx) return;
+        const eObj = exerciseLibrary.find(e => e.name.toLowerCase() === (b.exercise_name || "").toLowerCase());
+        const grp = normalizeMuscle(b.muscle_group || eObj?.muscle_group || "");
+        if (grp && !primary.has(grp)) workout.add(grp);
+      });
+      const backMuscles = new Set(["traps", "upper_back", "lats", "lower_back", "triceps", "glutes", "hamstrings", "rear_delts"]);
+      const inferredView = Array.from(primary).some(m => backMuscles.has(m)) ? "back" : "front";
+      const view = mapViewState.live || inferredView;
+      const gender = activeUser.gender || "male";
+      renderCoachOverlayOrSvg(wrapEl, {
+        gender,
+        view,
+        primary,
+        workout,
+        secondary,
+        fatigue: recoveryData.fatigue_overlay_scores || {},
+      });
     }
     function _unusedLiveBodyMapBody() {
       const primary = new Set();
