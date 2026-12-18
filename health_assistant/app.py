@@ -149,6 +149,22 @@ def _resolve_media_file(filename: str) -> Path | None:
         except OSError:
             continue
     return None
+
+
+def _resolve_media_subpath(rel_path: str) -> Path | None:
+    clean = (rel_path or "").strip().lstrip("/").replace("\\", "/")
+    if not clean or ".." in Path(clean).parts or clean.startswith("."):
+        return None
+    roots = [MEDIA_DIR, *BUNDLED_MEDIA_DIRS]
+    for root in roots:
+        try:
+            root_resolved = root.resolve()
+            cand = (root_resolved / clean).resolve()
+            if cand.is_relative_to(root_resolved) and cand.exists() and cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
 DB_PATH = DATA_DIR / "health_assistant.db"
 
 
@@ -3012,12 +3028,12 @@ def auto_assign_media_from_repo(payload: MediaSyncRequest) -> dict[str, Any]:
     }
 
 
-@app.get("/media/{filename}")
-def serve_exercise_media(filename: str):
-    safe_name = os.path.basename(filename)
-    if not safe_name or safe_name != filename or safe_name.startswith("."):
-        raise HTTPException(status_code=400, detail="Invalid media filename.")
-    file_path = _resolve_media_file(safe_name)
+@app.get("/media/{asset_path:path}")
+def serve_exercise_media(asset_path: str):
+    file_path = _resolve_media_subpath(asset_path)
+    if not file_path:
+        safe_name = os.path.basename(asset_path)
+        file_path = _resolve_media_file(safe_name)
     if not file_path:
         raise HTTPException(status_code=404, detail="Media file not found.")
     ext = file_path.suffix.lower()
@@ -3029,6 +3045,7 @@ def serve_exercise_media(filename: str):
         ".jpeg": "image/jpeg",
         ".png": "image/png",
         ".webp": "image/webp",
+        ".svg": "image/svg+xml",
     }
     media_type = mime_map.get(ext, "application/octet-stream")
     return Response(content=file_path.read_bytes(), media_type=media_type)
@@ -3185,10 +3202,32 @@ def list_body_map_assets(
             custom_front = f_url
         elif f"body_{gender}_back" in low or f"bodymap_{gender}_back" in low:
             custom_back = f_url
+    coaches_map: dict[str, dict[str, str]] = {}
+    for cid in ("ryu", "kira"):
+        f_rel = f"coaches/{cid}/front.jpg"
+        b_rel = f"coaches/{cid}/back.jpg"
+        coaches_map[cid] = {
+            "front": f"./media/{f_rel}" if _resolve_media_subpath(f_rel) else "",
+            "back": f"./media/{b_rel}" if _resolve_media_subpath(b_rel) else "",
+        }
+    overlays_map = {
+        "front": {
+            m: f"./media/overlays/front/{m}.png"
+            for m in ("chest", "delts", "biceps", "core", "quads", "calves")
+            if _resolve_media_subpath(f"overlays/front/{m}.png")
+        },
+        "back": {
+            m: f"./media/overlays/back/{m}.png"
+            for m in ("traps", "lats", "triceps", "glutes_hamstrings")
+            if _resolve_media_subpath(f"overlays/back/{m}.png")
+        },
+    }
     return {
         "gender": gender,
         "custom_front": custom_front,
         "custom_back": custom_back,
+        "coaches": coaches_map,
+        "overlays": overlays_map,
         "media_files": files,
     }
 
@@ -4909,6 +4948,36 @@ def ui() -> HTMLResponse:
     .muscle-workout { fill: #f97316; fill-opacity: 0.44; stroke: #fdba74; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; mix-blend-mode: screen; transition: all 0.22s ease; }
     .muscle-primary { fill: url(#bpMusclePriGrad); fill-opacity: 0.66; stroke: #ffedd5; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; filter: url(#bpGlow); mix-blend-mode: screen; transition: all 0.22s ease; }
     .has-underlay .muscle-base { fill: transparent; stroke: transparent; }
+    .coach-overlay-stage {
+      position: relative;
+      width: 100%;
+      max-width: 310px;
+      aspect-ratio: 1 / 1;
+      overflow: hidden;
+      border-radius: 10px;
+      background: #0f172a;
+    }
+    .coach-overlay-stage img.base-plate,
+    .coach-overlay-layer,
+    .coach-overlay-stage img.muscle-mask {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      user-select: none;
+    }
+    .coach-overlay-stage img.muscle-mask {
+      mix-blend-mode: screen;
+      opacity: 0;
+      transition: opacity 0.2s ease, filter 0.2s ease;
+    }
+    .coach-overlay-stage img.muscle-mask.is-target { opacity: 0.9; filter: saturate(1.25) brightness(1.1); }
+    .coach-overlay-stage img.muscle-mask.is-secondary { opacity: 0.45; filter: hue-rotate(15deg) saturate(0.8); }
+    .coach-overlay-stage img.muscle-mask.is-fatigue-high { opacity: 0.85; filter: hue-rotate(-18deg) saturate(1.6) brightness(1.05); }
+    .coach-overlay-stage[data-coach="kira"] .coach-overlay-layer { transform: scale(0.92, 0.96) translateY(1%); transform-origin: center center; }
+    .coach-overlay-stage[data-coach="ryu"] .coach-overlay-layer { transform: scale(1, 1) translateY(0%); transform-origin: center center; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 
@@ -7114,6 +7183,68 @@ def ui() -> HTMLResponse:
       </svg>`;
     }
 
+
+    const COACH_OVERLAY_MASKS = {
+      front: {
+        chest: "./media/overlays/front/chest.png",
+        delts: "./media/overlays/front/delts.png",
+        biceps: "./media/overlays/front/biceps.png",
+        core: "./media/overlays/front/core.png",
+        quads: "./media/overlays/front/quads.png",
+        calves: "./media/overlays/front/calves.png",
+      },
+      back: {
+        traps: "./media/overlays/back/traps.png",
+        lats: "./media/overlays/back/lats.png",
+        triceps: "./media/overlays/back/triceps.png",
+        glutes_hamstrings: "./media/overlays/back/glutes_hamstrings.png",
+      },
+    };
+
+    function mapToOverlayKeys(muscleSet) {
+      const out = new Set();
+      muscleSet.forEach(m => {
+        if (m === "chest" || m === "upper_chest") out.add("chest");
+        else if (m === "front_delts" || m === "side_delts" || m === "rear_delts") out.add("delts");
+        else if (m === "biceps" || m === "forearms") out.add("biceps");
+        else if (m === "abs" || m === "obliques" || m === "hip_flexors") out.add("core");
+        else if (m === "quads" || m === "adductors") out.add("quads");
+        else if (m === "calves") out.add("calves");
+        else if (m === "traps" || m === "upper_back") out.add("traps");
+        else if (m === "lats" || m === "lower_back") out.add("lats");
+        else if (m === "triceps") out.add("triceps");
+        else if (m === "glutes" || m === "hamstrings") out.add("glutes_hamstrings");
+      });
+      return out;
+    }
+
+    function renderCoachOverlayOrSvg(wrapEl, { gender = "male", view = "front", primary = new Set(), workout = new Set(), secondary = new Set(), fatigue = {} }) {
+      if (!wrapEl) return;
+      const coachId = (activeUser.selected_coach || (gender === "female" ? "kira" : "ryu")).toLowerCase();
+      const coachAssets = bodyMapAssets?.coaches?.[coachId];
+      const baseSrc = coachAssets?.[view] || "";
+      if (!baseSrc) {
+        wrapEl.innerHTML = buildAnatomicalSvg(gender, primary, workout, secondary);
+        return;
+      }
+      const priKeys = mapToOverlayKeys(new Set([...primary, ...workout]));
+      const secKeys = mapToOverlayKeys(secondary);
+      const maskEntries = Object.entries(COACH_OVERLAY_MASKS[view] || {});
+      const masksHtml = maskEntries.map(([k, src]) => {
+        let cls = "muscle-mask";
+        if (priKeys.has(k)) cls += " is-target";
+        else if (secKeys.has(k)) cls += " is-secondary";
+        else if ((fatigue[k] || 0) >= 0.6) cls += " is-fatigue-high";
+        return `<img class="${cls}" src="${src}" alt="${k}" onerror="this.style.display='none'" />`;
+      }).join("");
+      wrapEl.innerHTML = `
+        <div class="coach-overlay-stage" data-coach="${coachId}" data-view="${view}">
+          <img class="base-plate" src="${baseSrc}" alt="${coachId} ${view}" onerror="this.closest('#dash-body-svg-wrap,#builder-body-svg-wrap').innerHTML = buildAnatomicalSvg('${gender}', new Set(), new Set(), new Set())" />
+          <div class="coach-overlay-layer">${masksHtml}</div>
+        </div>
+      `;
+    }
+
     function renderDailySummaryStrip() {
       const strip = document.getElementById("daily-summary-strip");
       const totals = foodSummary.today_totals || {};
@@ -7160,7 +7291,10 @@ def ui() -> HTMLResponse:
       const gender = activeUser.gender || "male";
 
       document.getElementById("dash-gender-label").textContent = gender === "female" ? "Female" : "Male";
-      document.getElementById("dash-body-svg-wrap").innerHTML = buildAnatomicalSvg(gender, fatigued, new Set(), recovering);
+      renderCoachOverlayOrSvg(
+        document.getElementById("dash-body-svg-wrap"),
+        { gender, view: "front", primary: fatigued, secondary: recovering, fatigue: {} }
+      );
 
       const metaEl = document.getElementById("recovery-meta");
       if (recoveryData.days_since_last_workout !== null && recoveryData.days_since_last_workout !== undefined) {
@@ -7217,7 +7351,10 @@ def ui() -> HTMLResponse:
 
       const gender = activeUser.gender || "male";
       document.getElementById("builder-gender-label").textContent = gender === "female" ? "Female" : "Male";
-      document.getElementById("builder-body-svg-wrap").innerHTML = buildAnatomicalSvg(gender, primary, workout, secondary);
+      renderCoachOverlayOrSvg(
+        document.getElementById("builder-body-svg-wrap"),
+        { gender, view: "front", primary, workout, secondary, fatigue: {} }
+      );
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
       document.getElementById("builder-muscle-summary").textContent = allMuscles.length
