@@ -3243,42 +3243,56 @@ def list_body_map_assets(
             custom_front = f_url
         elif f"body_{gender}_back" in low or f"bodymap_{gender}_back" in low:
             custom_back = f_url
+    def _find_coach_plate(cid: str, key: str) -> str:
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            rel = f"coaches/{cid}/{key}{ext}"
+            if _resolve_media_subpath(rel):
+                return f"./media/{rel}"
+        return ""
+
+    def _find_overlay(rel_stem: str) -> str:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            rel = f"{rel_stem}{ext}"
+            if _resolve_media_subpath(rel):
+                return f"./media/{rel}"
+        return ""
+
     coaches_map: dict[str, dict[str, str]] = {}
     for cid in ("ryu", "kira"):
-        f_rel = f"coaches/{cid}/front.jpg"
-        b_rel = f"coaches/{cid}/back.jpg"
-        coaches_map[cid] = {
-            "front": f"./media/{f_rel}" if _resolve_media_subpath(f_rel) else "",
-            "back": f"./media/{b_rel}" if _resolve_media_subpath(b_rel) else "",
+        plates = {
+            k: _find_coach_plate(cid, k)
+            for k in ("front_photo", "front_muscle", "back_photo", "back_muscle")
         }
+        legacy_front = _find_coach_plate(cid, "front")
+        legacy_back = _find_coach_plate(cid, "back")
+        if not plates["front_photo"] and legacy_front:
+            plates["front_photo"] = legacy_front
+        if not plates["back_photo"] and legacy_back:
+            plates["back_photo"] = legacy_back
+        plates["front"] = plates["front_photo"] or plates["front_muscle"] or legacy_front
+        plates["back"] = plates["back_photo"] or plates["back_muscle"] or legacy_back
+        coaches_map[cid] = plates
+
     shared_overlays = {
         "front": {
-            m: f"./media/overlays/front/{m}.png"
+            m: url
             for m in ("chest", "delts", "biceps", "core", "quads", "calves")
-            if _resolve_media_subpath(f"overlays/front/{m}.png")
+            if (url := _find_overlay(f"overlays/front/{m}"))
         },
         "back": {
-            m: f"./media/overlays/back/{m}.png"
+            m: url
             for m in ("traps", "lats", "triceps", "glutes_hamstrings")
-            if _resolve_media_subpath(f"overlays/back/{m}.png")
+            if (url := _find_overlay(f"overlays/back/{m}"))
         },
     }
     coach_overlays: dict[str, dict[str, dict[str, str]]] = {}
     for cid in ("ryu", "kira"):
         c_front = {
-            m: (
-                f"./media/overlays/{cid}/front/{m}.png"
-                if _resolve_media_subpath(f"overlays/{cid}/front/{m}.png")
-                else shared_overlays["front"].get(m, "")
-            )
+            m: _find_overlay(f"overlays/{cid}/front/{m}") or shared_overlays["front"].get(m, "")
             for m in ("chest", "delts", "biceps", "core", "quads", "calves")
         }
         c_back = {
-            m: (
-                f"./media/overlays/{cid}/back/{m}.png"
-                if _resolve_media_subpath(f"overlays/{cid}/back/{m}.png")
-                else shared_overlays["back"].get(m, "")
-            )
+            m: _find_overlay(f"overlays/{cid}/back/{m}") or shared_overlays["back"].get(m, "")
             for m in ("traps", "lats", "triceps", "glutes_hamstrings")
         }
         coach_overlays[cid] = {
@@ -5032,14 +5046,18 @@ def ui() -> HTMLResponse:
       pointer-events: none;
       user-select: none;
     }
+    .coach-overlay-layer {
+      mix-blend-mode: screen;
+      isolation: auto;
+    }
     .coach-overlay-stage img.muscle-mask {
       mix-blend-mode: screen;
       opacity: 0;
       transition: opacity 0.2s ease, filter 0.2s ease;
     }
-    .coach-overlay-stage img.muscle-mask.is-target { opacity: 0.9; filter: saturate(1.25) brightness(1.1); }
-    .coach-overlay-stage img.muscle-mask.is-secondary { opacity: 0.45; filter: hue-rotate(15deg) saturate(0.8); }
-    .coach-overlay-stage img.muscle-mask.is-fatigue-high { opacity: 0.85; filter: hue-rotate(-18deg) saturate(1.6) brightness(1.05); }
+    .coach-overlay-stage img.muscle-mask.is-target { opacity: 0.92; filter: brightness(0.95) contrast(1.18) saturate(1.25); }
+    .coach-overlay-stage img.muscle-mask.is-secondary { opacity: 0.45; filter: brightness(0.95) contrast(1.18) hue-rotate(15deg) saturate(0.8); }
+    .coach-overlay-stage img.muscle-mask.is-fatigue-high { opacity: 0.88; filter: brightness(0.95) contrast(1.18) hue-rotate(-18deg) saturate(1.6); }
     .coach-overlay-stage[data-coach="kira"] .coach-overlay-layer { transform: scale(0.92, 0.96) translateY(1%); transform-origin: center center; }
     .coach-overlay-stage[data-coach="ryu"] .coach-overlay-layer { transform: scale(1, 1) translateY(0%); transform-origin: center center; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
@@ -5353,9 +5371,15 @@ def ui() -> HTMLResponse:
         <div class="card">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
             <h2 style="margin: 0;">Muscle Recovery • <span id="dash-gender-label">Male</span></h2>
-            <div style="display: flex; gap: 4px;">
-              <button type="button" class="small secondary active" id="dash-view-front-btn" onclick="setMapView('dashboard', 'front')">Front</button>
-              <button type="button" class="small secondary" id="dash-view-back-btn" onclick="setMapView('dashboard', 'back')">Back</button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <div style="display: flex; gap: 4px;">
+                <button type="button" class="small secondary active" id="dash-view-front-btn" onclick="setMapView('dashboard', 'front')">Front</button>
+                <button type="button" class="small secondary" id="dash-view-back-btn" onclick="setMapView('dashboard', 'back')">Back</button>
+              </div>
+              <div style="display: flex; gap: 4px;">
+                <button type="button" class="small secondary active" id="dash-plate-photo-btn" onclick="setPlateMode('dashboard', 'photo')">Photo</button>
+                <button type="button" class="small secondary" id="dash-plate-muscle-btn" onclick="setPlateMode('dashboard', 'muscle')">Muscle</button>
+              </div>
             </div>
           </div>
           <div class="muted" id="recovery-meta" style="margin-bottom: 8px;">Loading recovery status...</div>
@@ -5497,9 +5521,15 @@ def ui() -> HTMLResponse:
         <div class="card">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
             <h2 style="margin: 0;">Body Map • <span id="builder-gender-label">Male</span></h2>
-            <div style="display: flex; gap: 4px;">
-              <button type="button" class="small secondary active" id="builder-view-front-btn" onclick="setMapView('builder', 'front')">Front</button>
-              <button type="button" class="small secondary" id="builder-view-back-btn" onclick="setMapView('builder', 'back')">Back</button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <div style="display: flex; gap: 4px;">
+                <button type="button" class="small secondary active" id="builder-view-front-btn" onclick="setMapView('builder', 'front')">Front</button>
+                <button type="button" class="small secondary" id="builder-view-back-btn" onclick="setMapView('builder', 'back')">Back</button>
+              </div>
+              <div style="display: flex; gap: 4px;">
+                <button type="button" class="small secondary active" id="builder-plate-photo-btn" onclick="setPlateMode('builder', 'photo')">Photo</button>
+                <button type="button" class="small secondary" id="builder-plate-muscle-btn" onclick="setPlateMode('builder', 'muscle')">Muscle</button>
+              </div>
             </div>
           </div>
           <div class="body-map-box">
@@ -7313,6 +7343,11 @@ def ui() -> HTMLResponse:
     };
 
     const mapViewState = { dashboard: "front", builder: "front", live: null };
+    const plateModeState = {
+      dashboard: localStorage.getItem("ha_plate_mode_dashboard") || "photo",
+      builder: localStorage.getItem("ha_plate_mode_builder") || "photo",
+      live: localStorage.getItem("ha_plate_mode_live") || "photo",
+    };
 
     function setMapView(target, view) {
       mapViewState[target] = view;
@@ -7323,6 +7358,26 @@ def ui() -> HTMLResponse:
       if (target === "dashboard") renderDashboardRecoveryMap();
       if (target === "builder") renderBuilderBodyMap();
       if (target === "live") renderLiveBodyMap();
+    }
+
+    function setPlateMode(target, mode) {
+      const clean = mode === "muscle" ? "muscle" : "photo";
+      plateModeState[target] = clean;
+      try { localStorage.setItem(`ha_plate_mode_${target}`, clean); } catch (e) {}
+      const pBtn = document.getElementById(`${target}-plate-photo-btn`);
+      const mBtn = document.getElementById(`${target}-plate-muscle-btn`);
+      if (pBtn) pBtn.classList.toggle("active", clean === "photo");
+      if (mBtn) mBtn.classList.toggle("active", clean === "muscle");
+      if (target === "dashboard") renderDashboardRecoveryMap();
+      if (target === "builder") renderBuilderBodyMap();
+      if (target === "live") renderLiveBodyMap();
+    }
+
+    function resolveCoachPlateUrl(coachAssets, view, plateMode) {
+      if (!coachAssets) return "";
+      const primaryKey = `${view}_${plateMode}`;
+      const altKey = `${view}_${plateMode === "photo" ? "muscle" : "photo"}`;
+      return coachAssets[primaryKey] || coachAssets[altKey] || coachAssets[view] || "";
     }
 
     function mapToOverlayKeys(muscleSet) {
@@ -7355,11 +7410,11 @@ def ui() -> HTMLResponse:
       return merged;
     }
 
-    function renderCoachOverlayOrSvg(wrapEl, { gender = "male", view = "front", primary = new Set(), workout = new Set(), secondary = new Set(), fatigue = {} }) {
+    function renderCoachOverlayOrSvg(wrapEl, { gender = "male", view = "front", plateMode = "photo", primary = new Set(), workout = new Set(), secondary = new Set(), fatigue = {} }) {
       if (!wrapEl) return;
       const coachId = (activeUser.selected_coach || (gender === "female" ? "kira" : "ryu")).toLowerCase();
       const coachAssets = bodyMapAssets?.coaches?.[coachId];
-      const baseSrc = coachAssets?.[view] || "";
+      const baseSrc = resolveCoachPlateUrl(coachAssets, view, plateMode);
       if (!baseSrc) {
         wrapEl.innerHTML = buildAnatomicalSvg(gender, primary, workout, secondary);
         return;
@@ -7385,7 +7440,7 @@ def ui() -> HTMLResponse:
         return `<img class="${cls}" src="${src}" alt="${k}"${styleAttr} onerror="this.src='${SHARED_OVERLAY_MASKS?.[view]?.[k] || src}'; this.onerror=function(){this.style.display='none';}" />`;
       }).join("");
       wrapEl.innerHTML = `
-        <div class="coach-overlay-stage" data-coach="${coachId}" data-view="${view}">
+        <div class="coach-overlay-stage" data-coach="${coachId}" data-view="${view}" data-plate="${plateMode}">
           <img class="base-plate" src="${baseSrc}" alt="${coachId} ${view}" onerror="this.closest('#dash-body-svg-wrap,#builder-body-svg-wrap,#live-body-svg-wrap').innerHTML = buildAnatomicalSvg('${gender}', new Set(), new Set(), new Set())" />
           <div class="coach-overlay-layer">${masksHtml}</div>
         </div>
@@ -7442,7 +7497,7 @@ def ui() -> HTMLResponse:
       const dashFatigue = recoveryData.fatigue_overlay_scores || {};
       renderCoachOverlayOrSvg(
         document.getElementById("dash-body-svg-wrap"),
-        { gender, view: dashView, primary: fatigued, secondary: recovering, fatigue: dashFatigue }
+        { gender, view: dashView, plateMode: plateModeState.dashboard || "photo", primary: fatigued, secondary: recovering, fatigue: dashFatigue }
       );
 
       const metaEl = document.getElementById("recovery-meta");
@@ -7504,7 +7559,7 @@ def ui() -> HTMLResponse:
       const builderFatigue = recoveryData.fatigue_overlay_scores || {};
       renderCoachOverlayOrSvg(
         document.getElementById("builder-body-svg-wrap"),
-        { gender, view: builderView, primary, workout, secondary, fatigue: builderFatigue }
+        { gender, view: builderView, plateMode: plateModeState.builder || "photo", primary, workout, secondary, fatigue: builderFatigue }
       );
 
       const allMuscles = Array.from(new Set([...primary, ...workout, ...secondary]));
@@ -7541,6 +7596,7 @@ def ui() -> HTMLResponse:
       renderCoachOverlayOrSvg(wrapEl, {
         gender,
         view,
+        plateMode: plateModeState.live || "photo",
         primary,
         workout,
         secondary,
