@@ -11,7 +11,7 @@ init: false
 ingress: true
 ingress_port: 8099
 homeassistant_api: true
-panel_icon: "mdi:heart-pulse"
+panel_icon: "icon.png"
 options:
   conversation_agent: "conversation.home_assistant"
 schema:
