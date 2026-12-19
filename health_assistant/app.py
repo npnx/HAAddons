@@ -5055,9 +5055,21 @@ def ui() -> HTMLResponse:
       opacity: 0;
       transition: opacity 0.2s ease, filter 0.2s ease;
     }
-    .coach-overlay-stage img.muscle-mask.is-target { opacity: 0.92; filter: brightness(0.95) contrast(1.18) saturate(1.25); }
-    .coach-overlay-stage img.muscle-mask.is-secondary { opacity: 0.45; filter: brightness(0.95) contrast(1.18) hue-rotate(15deg) saturate(0.8); }
-    .coach-overlay-stage img.muscle-mask.is-fatigue-high { opacity: 0.88; filter: brightness(0.95) contrast(1.18) hue-rotate(-18deg) saturate(1.6); }
+    .coach-overlay-stage[data-plate="photo"] img.base-plate {
+      filter: brightness(0.72) contrast(1.06);
+    }
+    .coach-overlay-stage img.muscle-mask.is-target {
+      opacity: 1;
+      filter: brightness(1.05) contrast(1.45) saturate(2.1) drop-shadow(0 0 6px rgba(249, 115, 22, 0.85));
+    }
+    .coach-overlay-stage img.muscle-mask.is-secondary {
+      opacity: 0.65;
+      filter: brightness(0.95) contrast(1.3) hue-rotate(15deg) saturate(1.4);
+    }
+    .coach-overlay-stage img.muscle-mask.is-fatigue-high {
+      opacity: 1;
+      filter: brightness(1.05) contrast(1.45) hue-rotate(-18deg) saturate(2.2) drop-shadow(0 0 6px rgba(239, 68, 68, 0.85));
+    }
     .coach-overlay-stage[data-coach="kira"] .coach-overlay-layer { transform: scale(0.92, 0.96) translateY(1%); transform-origin: center center; }
     .coach-overlay-stage[data-coach="ryu"] .coach-overlay-layer { transform: scale(1, 1) translateY(0%); transform-origin: center center; }
     .legend-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px; font-size: 0.76rem; color: var(--muted); }
