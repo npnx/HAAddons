@@ -5057,6 +5057,10 @@ def ui() -> HTMLResponse:
     }
     .coach-overlay-stage[data-plate="photo"] img.base-plate {
       filter: brightness(0.72) contrast(1.06);
+      transition: filter 0.2s ease;
+    }
+    .coach-overlay-stage.has-overlay img.base-plate {
+      filter: grayscale(100%) brightness(0.68) contrast(1.08);
     }
     .coach-overlay-stage img.muscle-mask.is-target {
       opacity: 1;
@@ -7434,25 +7438,30 @@ def ui() -> HTMLResponse:
       const priKeys = mapToOverlayKeys(new Set([...primary, ...workout]));
       const secKeys = mapToOverlayKeys(secondary);
       const maskEntries = Object.entries(getCoachOverlayMaskMap(coachId, view));
+      let hasActiveOverlay = false;
       const masksHtml = maskEntries.map(([k, src]) => {
         const fScore = Number(fatigue[k] || 0);
         let cls = "muscle-mask";
         let styleAttr = "";
         if (priKeys.has(k)) {
           cls += " is-target";
+          hasActiveOverlay = true;
         } else if (secKeys.has(k)) {
           cls += " is-secondary";
+          hasActiveOverlay = true;
         } else if (fScore >= 0.6) {
           cls += " is-fatigue-high";
           styleAttr = ` style="opacity: ${Math.min(0.95, 0.55 + fScore * 0.4).toFixed(2)}"`;
+          hasActiveOverlay = true;
         } else if (fScore > 0) {
           cls += " is-secondary";
           styleAttr = ` style="opacity: ${Math.min(0.55, 0.2 + fScore * 0.4).toFixed(2)}"`;
+          hasActiveOverlay = true;
         }
         return `<img class="${cls}" src="${src}" alt="${k}"${styleAttr} onerror="this.src='${SHARED_OVERLAY_MASKS?.[view]?.[k] || src}'; this.onerror=function(){this.style.display='none';}" />`;
       }).join("");
       wrapEl.innerHTML = `
-        <div class="coach-overlay-stage" data-coach="${coachId}" data-view="${view}" data-plate="${plateMode}">
+        <div class="coach-overlay-stage${hasActiveOverlay ? " has-overlay" : ""}" data-coach="${coachId}" data-view="${view}" data-plate="${plateMode}">
           <img class="base-plate" src="${baseSrc}" alt="${coachId} ${view}" onerror="this.closest('#dash-body-svg-wrap,#builder-body-svg-wrap,#live-body-svg-wrap').innerHTML = buildAnatomicalSvg('${gender}', new Set(), new Set(), new Set())" />
           <div class="coach-overlay-layer">${masksHtml}</div>
         </div>
