@@ -1,5 +1,5 @@
 name: "Health Assistant"
-version: "0.1.0"
+version: "0.1.1"
 slug: "health_assistant"
 description: "Workout builder, session tracker, and AI health coach"
 arch:
@@ -11,7 +11,7 @@ init: false
 ingress: true
 ingress_port: 8099
 homeassistant_api: true
-panel_icon: "icon.png"
+panel_icon: "health_assistant/icon.png"
 options:
   conversation_agent: "conversation.home_assistant"
 schema:
