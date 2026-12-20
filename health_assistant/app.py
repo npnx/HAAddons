@@ -9740,7 +9740,7 @@ function updateTimerDisplay() {
       } catch (e) {}
     }
 
-    function loadMusicStatus() {
+    async function loadMusicStatus() {
       try {
         const res = await fetch("./api/music/status");
         if (!res.ok) return;
