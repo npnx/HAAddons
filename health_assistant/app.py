@@ -3069,6 +3069,60 @@ def auto_assign_media_from_repo(payload: MediaSyncRequest) -> dict[str, Any]:
     }
 
 
+DEFAULT_HEART_NODE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="haHeartGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 114 C64 114 14 81 14 45 C14 27 28 16 44 16 C54 16 61 21 64 28 C67 21 74 16 84 16 C100 16 114 27 114 45 C114 81 64 114 64 114 Z" fill="url(#haHeartGrad)"/>
+  <path d="M64 106 L64 46 M64 78 L41 56 M64 70 L88 48" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="64" cy="43" r="8.5" fill="#ffffff"/>
+  <circle cx="39" cy="54" r="8.5" fill="#ffffff"/>
+  <circle cx="90" cy="46" r="8.5" fill="#ffffff"/>
+</svg>"""
+
+
+def _find_logo_file() -> Path | None:
+    candidates = [
+        MEDIA_DIR / "logo.png",
+        MEDIA_DIR / "icon.png",
+        *(d / "logo.png" for d in BUNDLED_MEDIA_DIRS),
+        *(d / "icon.png" for d in BUNDLED_MEDIA_DIRS),
+        Path(__file__).resolve().parent / "logo.png",
+        Path(__file__).resolve().parent / "icon.png",
+        Path("/logo.png"),
+        Path("/icon.png"),
+    ]
+    for cand in candidates:
+        try:
+            if cand.exists() and cand.is_file() and cand.stat().st_size > 0:
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+@app.get("/api/brand/logo")
+@app.get("/logo.png")
+def serve_brand_logo():
+    logo_path = _find_logo_file()
+    if logo_path:
+        ext = logo_path.suffix.lower()
+        mime = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else "image/webp")
+        return Response(
+            content=logo_path.read_bytes(),
+            media_type=mime,
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+    return Response(
+        content=DEFAULT_HEART_NODE_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @app.get("/media/{asset_path:path}")
 def serve_exercise_media(asset_path: str):
     file_path = _resolve_media_subpath(asset_path)
@@ -4676,6 +4730,7 @@ def ui() -> HTMLResponse:
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Health Assistant</title>
+  <link rel="icon" type="image/svg+xml" href="./api/brand/logo" />
   <style>
     :root {
       --bg: #0f1115;
@@ -5344,7 +5399,19 @@ def ui() -> HTMLResponse:
   <div class="container">
     <div class="topbar">
       <div class="brand-row">
-        <h1>Health <span>Assistant</span></h1>
+        <div style="display: inline-flex; align-items: center; gap: 9px;">
+          <img id="app-brand-logo" src="./api/brand/logo" alt="Health Assistant" style="width: 32px; height: 32px; border-radius: 8px; object-fit: contain;" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='./media/logo.png';}else{this.style.display='none';this.nextElementSibling.style.display='inline-flex';}" />
+          <span style="display: none; width: 32px; height: 32px; border-radius: 8px; background: linear-gradient(135deg, #fb923c, #ea580c); align-items: center; justify-content: center; flex-shrink: 0;" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M12 21.2l-1.3-1.18C5.4 15.2 2 12.1 2 8.4 2 5.3 4.4 3 7.4 3c1.7 0 3.3.8 4.6 2.1C13.3 3.8 14.9 3 16.6 3 19.6 3 22 5.3 22 8.4c0 3.7-3.4 6.8-8.7 11.62L12 21.2z" fill="#f97316"/>
+              <path d="M12 19.5V9.5M12 14.2l-3.2-3.2M12 13l3.2-3.2" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="12" cy="8.2" r="1.5" fill="#ffffff"/>
+              <circle cx="8.2" cy="10.4" r="1.4" fill="#ffffff"/>
+              <circle cx="15.8" cy="9.2" r="1.4" fill="#ffffff"/>
+            </svg>
+          </span>
+          <h1>Health <span>Assistant</span></h1>
+        </div>
         <div class="tabs">
           <button type="button" class="tab-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
           <button type="button" class="tab-btn" id="tab-builder" onclick="switchTab('builder')">Builder</button>
@@ -5766,11 +5833,11 @@ def ui() -> HTMLResponse:
           </div>
           <div class="muted" id="music-popup-now-playing" style="margin-bottom: 10px;">No track info</div>
           <label style="margin-top: 0;">Player</label>
-          <select id="music-player-select" onchange="updateMusicNowPlayingLabel()"></select>
+          <select id="music-player-select" onchange="saveMusicSelection(); updateMusicNowPlayingLabel()"></select>
           <label>Playlist</label>
-          <select id="music-playlist-select"></select>
+          <select id="music-playlist-select" onchange="saveMusicSelection()"></select>
           <label>Custom Playlist / URI</label>
-          <input id="music-custom-playlist" placeholder="Optional playlist name or URI" />
+          <input id="music-custom-playlist" placeholder="Optional playlist name or URI" oninput="saveMusicSelection()" />
           <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;">
             <button type="button" class="small" onclick="sendMusicCommand('play_playlist')">Play Playlist</button>
             <button type="button" class="small secondary" onclick="sendMusicCommand('previous')">⏮ Prev</button>
@@ -8552,6 +8619,16 @@ def ui() -> HTMLResponse:
       toggleLiveSetComplete(bIdx, targetIdx, true);
     }
 
+    
+    function setLiveMediaMode(mode) {
+      const clean = mode === "muscle" ? "muscle" : "demo";
+      try { localStorage.setItem("ha_live_media_mode", clean); } catch (e) {}
+      renderLiveBlocks();
+      if (clean === "muscle") {
+        setTimeout(() => renderLiveBodyMap(), 0);
+      }
+    }
+
     function renderLiveBlocks() {
       const container = document.getElementById("live-exercises-container");
       if (!liveBlocks.length) {
@@ -8584,11 +8661,15 @@ def ui() -> HTMLResponse:
       const plateInfo = blk.uses_plates ? calcPlatesClient(activeWeight, blk.bar_weight) : null;
       const focusText = (blk.focus_points || libEx?.focus_points || "").trim();
 
-      const mediaHtml = mUrl
+      const activeLiveMediaMode = localStorage.getItem("ha_live_media_mode") || "demo";
+      const demoMediaHtml = mUrl
         ? (isVid
             ? `<video src="${mUrl}" autoplay loop muted playsinline></video>`
             : `<img src="${mUrl}" alt="${blk.exercise_name} form demo" onerror="this.style.display='none'" />`)
         : `<div class="muted">No demo media linked for ${blk.exercise_name}</div>`;
+      const mediaHtml = activeLiveMediaMode === "muscle"
+        ? `<div id="live-body-svg-wrap" style="width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;"></div>`
+        : demoMediaHtml;
 
       const rowsHtml = blk.sets.map((s, sIdx) => `
         <tr style="${s.completed ? "opacity: 0.65;" : ""}">
@@ -8622,6 +8703,19 @@ def ui() -> HTMLResponse:
       container.innerHTML = `
         <div class="live-split">
           <div class="live-media-pane">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;">
+              <div style="display: flex; gap: 4px;">
+                <button type="button" class="small secondary ${activeLiveMediaMode === 'demo' ? 'active' : ''}" onclick="setLiveMediaMode('demo')">Demo</button>
+                <button type="button" class="small secondary ${activeLiveMediaMode === 'muscle' ? 'active' : ''}" onclick="setLiveMediaMode('muscle')">Muscle Map</button>
+              </div>
+              ${activeLiveMediaMode === 'muscle' ? `
+              <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                <button type="button" class="small secondary ${(mapViewState.live || 'front') === 'front' ? 'active' : ''}" id="live-view-front-btn" onclick="setMapView('live', 'front')">Front</button>
+                <button type="button" class="small secondary ${mapViewState.live === 'back' ? 'active' : ''}" id="live-view-back-btn" onclick="setMapView('live', 'back')">Back</button>
+                <button type="button" class="small secondary ${(plateModeState.live || 'photo') === 'photo' ? 'active' : ''}" id="live-plate-photo-btn" onclick="setPlateMode('live', 'photo')">Photo</button>
+                <button type="button" class="small secondary ${plateModeState.live === 'muscle' ? 'active' : ''}" id="live-plate-muscle-btn" onclick="setPlateMode('live', 'muscle')">Muscle</button>
+              </div>` : ''}
+            </div>
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <span class="badge">Exercise ${bIdx + 1} of ${liveBlocks.length}</span>
               <span class="muted">${blk.muscle_group || ""}</span>
@@ -8681,7 +8775,8 @@ def ui() -> HTMLResponse:
       `;
     }
 
-    function updateTimerDisplay() {
+          if ((localStorage.getItem('ha_live_media_mode') || 'demo') === 'muscle') renderLiveBodyMap();
+function updateTimerDisplay() {
       const mins = Math.floor(Math.max(0, restRemaining) / 60);
       const secs = Math.max(0, restRemaining) % 60;
       document.getElementById("rest-timer-display").textContent =
@@ -9634,7 +9729,18 @@ def ui() -> HTMLResponse:
       if (popEl) popEl.textContent = label;
     }
 
-    async function loadMusicStatus() {
+    async function saveMusicSelection() {
+      try {
+        const p = document.getElementById("music-player-select")?.value || "";
+        const pl = document.getElementById("music-playlist-select")?.value || "";
+        const cpl = document.getElementById("music-custom-playlist")?.value || "";
+        if (p) localStorage.setItem("ha_music_player", p);
+        if (pl) localStorage.setItem("ha_music_playlist", pl);
+        localStorage.setItem("ha_music_custom_playlist", cpl);
+      } catch (e) {}
+    }
+
+    function loadMusicStatus() {
       try {
         const res = await fetch("./api/music/status");
         if (!res.ok) return;
@@ -9642,7 +9748,7 @@ def ui() -> HTMLResponse:
         const pSel = document.getElementById("music-player-select");
         const plSel = document.getElementById("music-playlist-select");
         if (pSel) {
-          const prevP = pSel.value;
+          const prevP = pSel.value || localStorage.getItem("ha_music_player") || "";
           const players = musicStateCache.players || [];
           pSel.innerHTML = players.length
             ? players.map(p => `<option value="${p.entity_id}">${p.name} (${p.state || "idle"})</option>`).join("")
@@ -9650,7 +9756,12 @@ def ui() -> HTMLResponse:
           if (prevP && players.some(p => p.entity_id === prevP)) pSel.value = prevP;
         }
         if (plSel) {
-          const prevPl = plSel.value;
+          const prevPl = plSel.value || localStorage.getItem("ha_music_playlist") || "";
+          const cplEl = document.getElementById("music-custom-playlist");
+          if (cplEl && !cplEl.value) {
+            const savedCpl = localStorage.getItem("ha_music_custom_playlist") || "";
+            if (savedCpl) cplEl.value = savedCpl;
+          }
           const playlists = musicStateCache.playlists || [];
           plSel.innerHTML = playlists.length
             ? playlists.map(pl => `<option value="${String(pl.id || "").replace(/"/g, "&quot;")}" data-title="${String(pl.title || "").replace(/"/g, "&quot;")}">${pl.title}</option>`).join("")
@@ -9668,6 +9779,7 @@ def ui() -> HTMLResponse:
     }
 
     async function sendMusicCommand(command) {
+      saveMusicSelection();
       const msg = document.getElementById("music-status-msg");
       const player_entity_id = document.getElementById("music-player-select")?.value || "";
       if (!player_entity_id) {
